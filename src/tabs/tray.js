@@ -146,11 +146,15 @@ const TrayFeatures = {
             night.set_boolean('night-light-enabled', !night.get_boolean('night-light-enabled'));
             this._syncTrayToggles();
         } : null);
+        // While the screen is recorded or shared this tile is the Stop button.
         ui.tiles.shot = this._ccTile(gridRows[1], 'Screenshot', () => {
+            if (this._screenShare?.active) {
+                this._screenShare.stop();
+                return;
+            }
             this._collapseImmediately();
             Main.screenshotUI.open();
         });
-        ui.tiles.shot.update(false, 'Capture', 'accessories-screenshot-symbolic');
         ui.tiles.lock = this._ccTile(gridRows[1], 'Lock', () => {
             this._collapseImmediately();
             Main.screenShield.lock(true);
@@ -287,7 +291,8 @@ const TrayFeatures = {
         circle.set_child(icon);
         col.add_child(circle);
         col.add_child(new St.Widget({ y_expand: true }));
-        col.add_child(label(name, 'nn-cc-name'));
+        let title = label(name, 'nn-cc-name');
+        col.add_child(title);
         let sub = label('', 'nn-cc-sub');
         col.add_child(sub);
         btn.set_child(col);
@@ -299,10 +304,10 @@ const TrayFeatures = {
         }
         parent.add_child(btn);
         return {
-            btn,
-            update: (on, subText, iconName = null) => {
+            btn, title,
+            update: (on, subText, iconName = null, style = onStyle()) => {
                 if (iconName) icon.icon_name = iconName;
-                circle.set_style(on ? onStyle() : null);
+                circle.set_style(on ? style : null);
                 if (on) btn.add_style_class_name('nn-cc-tile-on');
                 else btn.remove_style_class_name('nn-cc-tile-on');
                 sub.set_text(subText);
@@ -1089,6 +1094,15 @@ const TrayFeatures = {
         let night = this._nightLightSettings();
         let nightOn = !!night?.get_boolean('night-light-enabled');
         ui.tiles.night.update(nightOn, night ? (nightOn ? 'On' : 'Off') : 'Unavailable', 'night-light-symbolic');
+
+        let share = this._screenShare;
+        let live = !!share?.active;
+        let what = !live ? 'Screenshot' : share.recording ? 'Recording' : 'Sharing';
+        ui.tiles.shot.title.set_text(what);
+        ui.tiles.shot.btn.accessible_name = live ? `Stop ${what.toLowerCase()}` : what;
+        ui.tiles.shot.update(live, live ? 'Stop' : 'Capture',
+            !live ? 'accessories-screenshot-symbolic' : share.recording ? 'media-record-symbolic' : 'screen-shared-symbolic',
+            'background-color: #ff6b5e; color: #0b0b0e;');
     },
 
     _syncTraySliders() {

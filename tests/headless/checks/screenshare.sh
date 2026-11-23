@@ -19,3 +19,11 @@ nnx_check share-flag-on "(() => { const n = $NNX; n._config.setFeatureEnabled('s
 
 # Stop path: the peek's Stop action calls handle.stop() and the icon goes away
 nnx_check peek-stop "(() => { const n = $NNX; n._showScreenSharePeek(); n._notifPeekActions.get_first_child().emit('clicked', 1); return [globalThis.__fh.stopCalls, n._pillShare.visible]; })()" '[1,false]'
+
+# Tray tab: the Screenshot tile turns into a Stop tile while a share is alive
+nnx_check tray-idle "(() => { const n = $NNX; n.expand(); n._switchTab('system'); const t = n._trayUi.tiles.shot; return [t.title.text, t.btn.has_style_class_name('nn-cc-tile-on')]; })()" '["Screenshot",false]'
+nnx_check tray-live "(() => { const n = $NNX; const h = globalThis.__fh; h.stopCalls = 0; n._screenShare._onNewHandle(null, h); const t = n._trayUi.tiles.shot; return [t.title.text, t.btn.has_style_class_name('nn-cc-tile-on'), t.btn.accessible_name]; })()" '["Sharing",true,"Stop sharing"]'
+sleep 1
+nnx_shot tray-share
+# A click stops the share (the notch stays open) and the tile goes back
+nnx_check tray-stop "(() => { const n = $NNX; const t = n._trayUi.tiles.shot; t.btn.emit('clicked', 1); const r = [globalThis.__fh.stopCalls, t.title.text, n.isExpanded]; n.collapse(); return r; })()" '[1,"Screenshot",true]'

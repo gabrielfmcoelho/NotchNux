@@ -75,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A red icon in the pill while the screen is shared (screen cast, remote
   desktop) or recorded (including GNOME's own screencast). Click it for a
   **Stop** button that ends them.
+- The Tray tab's **Screenshot** tile turns red and reads *Recording* or
+  *Sharing* meanwhile; a click on it stops them too.
 
 ### Added — follow the system accent
 - On GNOME 47+, Preferences → Appearance has an **Accent** choice: *Custom* or

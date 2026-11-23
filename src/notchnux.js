@@ -207,7 +207,10 @@ export const NotchNux = GObject.registerClass({
         // D-Bus API for live activities (io.github.notchnux).
         this._initActivities();
         // Screen sharing / recording indicator for the pill.
-        this._screenShare = new ScreenShareWatch(() => this._updatePrivacyIndicators());
+        this._screenShare = new ScreenShareWatch(() => {
+            this._updatePrivacyIndicators();
+            this._syncTrayToggles();   // the Tray's Screenshot tile doubles as Stop
+        });
         // The Pet tab's store: needs, pantry, finds, diary (reads the pill companion).
         // Made first so the pill starts in the saved outfit (no bare set loaded first).
         this._initCompanionTab();
