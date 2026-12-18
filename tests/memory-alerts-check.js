@@ -2,7 +2,7 @@
 // Tests parseMeminfo, memoryAlertFor, AlertQueue memory alerts, and memoryAlerts config flag.
 import GLib from 'gi://GLib';
 import {
-    AlertQueue, AlertHistory, ALERT_HISTORY_MAX, ALERT_MS, parseMeminfo, memoryAlertFor,
+    AlertQueue, AlertHistory, ALERT_HISTORY_MAX, ALERT_MS, formatPeekBody, parseMeminfo, memoryAlertFor,
     MEM_HIGH_PCT, MEM_HIGH_RESET_PCT, MEM_CRIT_PCT, MEM_CRIT_RESET_PCT,
 } from '../src/helpers/alerts.js';
 import { ConfigStore, FEATURE_DEFS } from '../src/helpers/config.js';
@@ -139,6 +139,19 @@ const eq = (a, b, what) => ok(JSON.stringify(a) === JSON.stringify(b), `${what}:
     eq(h.items[0].title, 'A19', 'newest item first');
     h.clear();
     eq(h.items.length, 0, 'clear empties history');
+}
+
+// ---- formatPeekBody ----
+{
+    const single = 'Build succeeded in 2.3s';
+    eq(formatPeekBody(single), single, 'single-line notification unchanged');
+    const twenty = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join('\n');
+    const clipped = formatPeekBody(twenty);
+    eq(clipped, 'line 1\nline 2\nline 3\n(+17 more lines)', '20-line notification clipped to 3 lines with suffix');
+    const fourSticky = 'a\nb\nc\nd';
+    eq(formatPeekBody(fourSticky, { sticky: true }), fourSticky, '4-line sticky Claude command preserved');
+    const eightSticky = Array.from({ length: 8 }, (_, i) => `cmd ${i + 1}`).join('\n');
+    eq(formatPeekBody(eightSticky, { sticky: true }), 'cmd 1\ncmd 2\ncmd 3\ncmd 4\ncmd 5\ncmd 6…', '8-line sticky capped at 6 lines');
 }
 
 print(`ok (${n} checks)`);

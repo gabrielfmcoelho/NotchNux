@@ -232,3 +232,49 @@ export class AlertHistory {
         this._items = [];
     }
 }
+
+// Clamp notification peek bodies so multi-line payloads (e.g. Antigravity
+// permission notifications with raw scripts) never stretch the notch off-screen.
+// For sticky Claude approval banners, preserve exact line breaks up to maxLines.
+export function formatPeekBody(body, { sticky = false, maxLines = sticky ? 6 : 3, maxChars = sticky ? 320 : 220 } = {}) {
+    let text = String(body ?? '').replace(/\r\n/g, '\n');
+    if (!text)
+        return '';
+    if (sticky) {
+        let lines = text.split('\n');
+        let clipped = lines.slice(0, maxLines).join('\n');
+        if (clipped.length > maxChars)
+            clipped = `${clipped.slice(0, maxChars - 1).trimEnd()}…`;
+        else if (lines.length > maxLines)
+            clipped = `${clipped.trimEnd()}…`;
+        return clipped;
+    }
+    let lines = [];
+    let prevBlank = true;
+    for (let raw of text.split('\n')) {
+        let trimmed = raw.trim();
+        if (!trimmed) {
+            if (!prevBlank) {
+                lines.push('');
+                prevBlank = true;
+            }
+            continue;
+        }
+        prevBlank = false;
+        lines.push(trimmed.length > 80 ? `${trimmed.slice(0, 79).trimEnd()}…` : trimmed);
+    }
+    while (lines.length && !lines[lines.length - 1])
+        lines.pop();
+    if (!lines.length)
+        return '';
+    let nonEmptyTotal = lines.filter(Boolean).length;
+    let kept = lines.slice(0, maxLines);
+    let nonEmptyKept = kept.filter(Boolean).length;
+    let out = kept.join('\n');
+    if (out.length > maxChars)
+        out = `${out.slice(0, maxChars - 1).trimEnd()}…`;
+    let omitted = nonEmptyTotal - nonEmptyKept;
+    if (omitted > 0)
+        out = `${out}\n(+${omitted} more ${omitted === 1 ? 'line' : 'lines'})`;
+    return out;
+}

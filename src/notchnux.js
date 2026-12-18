@@ -41,6 +41,7 @@ import { installKeyboard } from './tabs/keyboard.js';
 import { installActivities } from './tabs/activities.js';
 import { installCalendarEdit } from './tabs/calendaredit.js';
 import { logError } from './helpers/log.js';
+import { formatPeekBody } from './helpers/alerts.js';
 import { run } from './helpers/proc.js';
 import { VERTICAL, HORIZONTAL, disableUnredirect, enableUnredirect } from './helpers/compat.js';
 
@@ -5632,7 +5633,24 @@ export const NotchNux = GObject.registerClass({
             // The notification's action buttons (e.g. "Examine"). In GNOME
             // 46+ these live on `notification.actions` as {label, callback}.
             let actions = Array.isArray(notification?.actions) ? notification.actions : [];
-            this._showNotificationPeek(title, body, gicon, notification, actions);
+            let opts = {};
+            let isAgyPerm = /^Requesting your permission/i.test(title)
+                || (/antigravity/i.test(String(source?.title ?? '')) && /permission|approve|confirm/i.test(title));
+            if (isAgyPerm) {
+                if (actions.length === 0)
+                    actions = [{ label: 'Focus Antigravity', callback: () => this._raiseAntigravityWindow?.() }];
+                opts.onMainClick = () => this._raiseAntigravityWindow?.();
+                this._alertHistory?.record({
+                    kind: 'agy-perm',
+                    icon: 'dialog-warning-symbolic',
+                    color: '#ff9f0a',
+                    title,
+                    value: formatPeekBody(body, { maxLines: 1, maxChars: 60 }),
+                    onClick: () => this._raiseAntigravityWindow?.(),
+                });
+                this._syncAlertBell?.();
+            }
+            this._showNotificationPeek(title, body, gicon, notification, actions, opts);
         } catch (e) {
             logError('notification peek error', e);
         }
@@ -5668,14 +5686,17 @@ export const NotchNux = GObject.registerClass({
 
         this._peekNotification = notification;
         this._notifPeekTitle.set_text(title);
+        let displayBody = formatPeekBody(body, { sticky: this._peekSticky });
+        this._notifPeekIconBin.y_align = displayBody.includes('\n')
+            ? Clutter.ActorAlign.START : Clutter.ActorAlign.CENTER;
         // The command must read exactly as it runs: no hyphen of Pango's own
         // where it wraps inside a word. Markup, because St resets a label's
         // attributes on each style change; set_text turns markup off again.
         if (this._peekSticky)
-            bodyText.set_markup(`<span insert_hyphens="false">${GLib.markup_escape_text(body, -1)}</span>`);
+            bodyText.set_markup(`<span insert_hyphens="false">${GLib.markup_escape_text(displayBody, -1)}</span>`);
         else
-            this._notifPeekBody.set_text(body);
-        this._notifPeekBody.visible = body.length > 0;
+            this._notifPeekBody.set_text(displayBody);
+        this._notifPeekBody.visible = displayBody.length > 0;
         if (gicon && this._notifPeekIcon.set_gicon) {
             try { this._notifPeekIcon.set_gicon(gicon); }
             catch (e) { this._notifPeekIcon.icon_name = 'preferences-system-notifications-symbolic'; }
@@ -5753,7 +5774,7 @@ export const NotchNux = GObject.registerClass({
             let [, natPillH] = this._pill.get_preferred_height(peekW);
             pillH = Math.ceil(natPillH) + 10;
         }
-        return Math.max(PEEK_HEIGHT, Math.ceil(nat + node.get_vertical_padding()) + pillH);
+        return Math.min(240, Math.max(PEEK_HEIGHT, Math.ceil(nat + node.get_vertical_padding()) + pillH));
     }
 
     // Re-fit the banner if its content changed while already showing.

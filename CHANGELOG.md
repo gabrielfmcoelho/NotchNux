@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Clamped multi-line notification peeks (3 lines + `(+N more lines)` summary
+  and a 240 px height cap) and aligned the icon to the top on multi-line
+  bodies so raw scripts (such as Antigravity `Requesting your permission:`
+  notifications) no longer stretch the notch vertically. Permission
+  notifications from Antigravity also get a **Focus Antigravity** button,
+  click-to-focus, and an entry in Recent Alerts.
+
 ### Added — Agent command center, live Antigravity sessions, command dropdown & alerts drawer
 - **Claude approvals & questions**: inline pending-actions card inside
   `Claude → Sessions` (with `[1/N]` queue counter, color-coded risk badges,
