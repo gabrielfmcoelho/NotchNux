@@ -28,6 +28,7 @@ import {
     terminalLaunch, parseDockerPs, visibleContainers, groupByProject, parseDockerEvent, CrashTracker, dockerError,
     parseSs, portRows, findRepos, parseGitStatus,
 } from '../helpers/dev.js';
+import { MAINT_ROUTINES, parseMaintScan, buildAdminCommands } from '../helpers/maintenance.js';
 import { claudeBinary } from '../helpers/claude.js';
 import { addPressFeedback } from '../helpers/motion.js';
 import { logError } from '../helpers/log.js';
@@ -35,8 +36,8 @@ import { SYS, iconBtn } from './ledge.js';
 import { text, dot, scrolled } from './claude.js';
 import { VERTICAL } from '../helpers/compat.js';
 
-const DEV_VIEWS = [['containers', 'Containers'], ['ports', 'Ports'], ['projects', 'Projects']];
-const RELOAD_S = { containers: 30, ports: 5, projects: 60 };   // re-read an open view at most this often
+const DEV_VIEWS = [['containers', 'Containers'], ['ports', 'Ports'], ['projects', 'Projects'], ['maint', 'Maint']];
+const RELOAD_S = { containers: 30, ports: 5, projects: 60, maint: 60 };   // re-read an open view at most this often
 const PROJECTS_SHOWN = 20;   // newest repos listed (and git-status'd)
 const GIT_JOBS = 4;          // git status runs at once
 const EVENT_DEBOUNCE_MS = 300;
@@ -56,6 +57,7 @@ const DevFeatures = {
             containers: { list: null, error: '', loading: false, at: 0 },
             ports: { list: null, error: '', loading: false, at: 0 },
             projects: { list: null, status: new Map(), error: '', loading: false, at: 0, gen: 0 },
+            maint: { data: null, error: '', loading: false, at: 0, armed: null, running: null, note: '' },
             updateId: 0, portsId: 0,
             busy: new Set(),       // container names with an action running
         };
@@ -217,6 +219,8 @@ const DevFeatures = {
             this._loadPorts();
         else if (id === 'projects')
             this._loadProjects();
+        else if (id === 'maint')
+            this._loadMaint();
     },
 
     _loadContainers() {
@@ -256,6 +260,7 @@ const DevFeatures = {
         this._updateContainers(ui.containers);
         this._updatePorts(ui.ports);
         this._updateProjects(ui.projects);
+        this._updateMaint(ui.maint);
     },
 
     // Coalesce a burst of results (git status per repo) into one update.
@@ -338,6 +343,13 @@ const DevFeatures = {
             line.add_child(b);
         };
         act('view-refresh-symbolic', ['restart', c.name], `Restart ${c.name}`);
+        if (c.state === 'restarting') {
+            let stopLoop = new St.Button({ style_class: 'nn-dev-chip', label: 'Stop loop', can_focus: true,
+                y_align: Clutter.ActorAlign.CENTER, reactive: !busy,
+                accessible_name: `Disable auto-restart and stop ${c.name}` });
+            stopLoop.connect('clicked', () => this._stopContainerLoop(c.name));
+            line.add_child(stopLoop);
+        }
         if (up)
             act('media-playback-stop-symbolic', ['stop', c.name], `Stop ${c.name}`);
         else
@@ -362,6 +374,216 @@ const DevFeatures = {
             if (this._devView === 'ports')
                 this._loadPorts();
         });
+    },
+
+    _stopContainerLoop(name) {
+        let d = this._dev;
+        if (d.busy.has(name) || !d.docker)
+            return;
+        d.busy.add(name);
+        this._updateDevTab();
+        run([d.docker, 'update', '--restart=no', name], { timeoutS: 15, procs: d.procs }, r1 => {
+            if (this._destroyed)
+                return;
+            if (!r1.ok) {
+                d.busy.delete(name);
+                this._pushAlert({ kind: `docker:${name}`, icon: 'dialog-warning-symbolic', color: SYS.red, title: name,
+                    value: `update failed: ${dockerError(r1)}`, valueColor: SYS.red, ms: ALERT_MS });
+                this._updateDevTab();
+                return;
+            }
+            run([d.docker, 'stop', name], { timeoutS: 30, procs: d.procs }, r2 => {
+                d.busy.delete(name);
+                if (this._destroyed)
+                    return;
+                if (!r2.ok)
+                    this._pushAlert({ kind: `docker:${name}`, icon: 'dialog-warning-symbolic', color: SYS.red, title: name,
+                        value: `stop failed: ${dockerError(r2)}`, valueColor: SYS.red, ms: ALERT_MS });
+                this._loadContainers();
+                if (this._devView === 'maint')
+                    this._loadMaint();
+            });
+        });
+    },
+
+    // ================================================================ maintenance
+
+    _maintScriptPath() {
+        return Gio.File.new_for_uri(import.meta.url).get_parent().get_parent()
+            .get_child('tools').get_child('maint.sh').get_path();
+    },
+
+    _loadMaint() {
+        let d = this._dev;
+        let st = d.maint;
+        if (st.loading)
+            return;
+        st.loading = true;
+        run(['bash', this._maintScriptPath(), 'scan'], { timeoutS: 15, procs: d.procs }, r => {
+            st.loading = false;
+            if (this._destroyed)
+                return;
+            st.at = Date.now();
+            let parsed = r.ok ? parseMaintScan(r.out) : null;
+            st.data = parsed;
+            st.error = parsed ? '' : (r.err?.trim() || 'Maintenance scan failed');
+            this._updateDevTab();
+        });
+    },
+
+    _runMaintRoutine(id) {
+        let d = this._dev;
+        let st = d.maint;
+        if (st.running)
+            return;
+        st.running = id;
+        st.armed = null;
+        st.note = `Running ${id}…`;
+        this._updateDevTab();
+        run(['bash', this._maintScriptPath(), 'run', id], { timeoutS: 60, procs: d.procs }, r => {
+            st.running = null;
+            if (this._destroyed)
+                return;
+            let lines = String(r.ok ? r.out : (r.err || r.out)).split('\n').map(l => l.trim()).filter(Boolean);
+            let msg = lines[lines.length - 1] || (r.ok ? 'Done' : 'Failed');
+            st.note = msg;
+            this._pushAlert({
+                kind: 'maint', ms: 4500,
+                icon: r.ok ? 'object-select-symbolic' : 'dialog-warning-symbolic',
+                color: r.ok ? SYS.green : SYS.red,
+                title: r.ok ? 'Maintenance done' : 'Maintenance failed',
+                value: msg.slice(0, 60), valueColor: r.ok ? SYS.green : SYS.red,
+            });
+            this._loadMaint();
+        });
+    },
+
+    _updateMaint(ui) {
+        if (!ui)
+            return;
+        let st = this._dev.maint;
+        let sig = JSON.stringify([st.loading, st.error, st.running, st.armed, st.note, st.data]);
+        if (sig === ui.sig)
+            return;
+        ui.sig = sig;
+        let data = st.data;
+        let failedCount = data ? data.failedSystem.length + data.failedUser.length : 0;
+        ui.meta.set_text(st.note || st.error || (!data ? 'Scanning…'
+            : [failedCount ? `${failedCount} failed unit(s)` : 'Systemd healthy',
+                data.stoppedContainers ? `${data.stoppedContainers} stopped` : null,
+                data.journalSize ? `journal ${data.journalSize}` : null].filter(Boolean).join(' · ')));
+
+        ui.list.destroy_all_children();
+        if (st.error && !data) {
+            ui.list.add_child(this._devEmpty('dialog-warning-symbolic', st.error));
+            this._resizeDevTab();
+            return;
+        }
+        if (!data) {
+            ui.list.add_child(this._devEmpty('view-refresh-symbolic', 'Scanning system health…'));
+            this._resizeDevTab();
+            return;
+        }
+
+        // ---- Systemd & Extension ----
+        ui.list.add_child(text('SYSTEMD & EXTENSION', 'nook-card-eyebrow nn-claude-group'));
+        let units = [...data.failedSystem, ...data.failedUser];
+        if (!units.length) {
+            let okRow = new St.BoxLayout({ style_class: 'nn-claude-session', x_expand: true });
+            okRow.add_child(dot(SYS.green));
+            let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
+            col.add_child(text('All systemd units healthy', 'nn-claude-name'));
+            okRow.add_child(col);
+            ui.list.add_child(okRow);
+        } else {
+            for (let u of units) {
+                let row = new St.BoxLayout({ style_class: 'nn-claude-session', x_expand: true });
+                row.add_child(dot(SYS.red));
+                let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
+                col.add_child(text(u.unit, 'nn-claude-name'));
+                col.add_child(text(`${u.scope} · ${u.sub}${u.description ? ` · ${u.description}` : ''}`, 'nook-card-meta'));
+                row.add_child(col);
+                let logsBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Logs', can_focus: true,
+                    y_align: Clutter.ActorAlign.CENTER, accessible_name: `Logs for ${u.unit}` });
+                let cmd = u.scope === 'user'
+                    ? ['journalctl', '--user', '-u', u.unit, '-n', '60', '--no-pager']
+                    : ['journalctl', '-u', u.unit, '-n', '60', '--no-pager'];
+                logsBtn.connect('clicked', () => this._openTerminal(null, cmd, { hold: true }));
+                row.add_child(logsBtn);
+                ui.list.add_child(row);
+            }
+        }
+        {
+            let extRow = new St.BoxLayout({ style_class: 'nn-claude-session', x_expand: true });
+            extRow.add_child(dot(data.repoBehind ? SYS.orange : SYS.green));
+            let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
+            col.add_child(text('NotchNux', 'nn-claude-name'));
+            let cmt = data.installedCommit && data.repoCommit
+                ? (data.repoBehind ? `Installed ${data.installedCommit} · repo ${data.repoCommit}` : `Up to date (${data.installedCommit})`)
+                : 'Pull from remote & reinstall';
+            col.add_child(text(cmt, 'nook-card-meta'));
+            extRow.add_child(col);
+            let btn = new St.Button({ style_class: 'nn-dev-chip', label: 'Update & Reinstall', can_focus: true,
+                y_align: Clutter.ActorAlign.CENTER });
+            btn.connect('clicked', () => this._reinstallNotchNux?.());
+            extRow.add_child(btn);
+            ui.list.add_child(extRow);
+        }
+
+        // ---- Quick Cleanup Routines ----
+        ui.list.add_child(text('CLEANUP ROUTINES', 'nook-card-eyebrow nn-claude-group'));
+        let detailOf = id => {
+            if (id === 'docker-stop-loops') return data.restartingContainers.length ? `${data.restartingContainers.length} restarting` : 'none restarting';
+            if (id === 'docker-prune-containers') return `${data.stoppedContainers} stopped`;
+            if (id === 'docker-prune-images') return data.dockerReclaimable || 'dangling images';
+            if (id === 'go-clean-cache') return data.goCacheSize || 'clean';
+            if (id === 'uv-cache-prune') return data.uvCacheSize || 'clean';
+            if (id === 'npm-cache-clean') return data.npmCacheSize || 'clean';
+            return '';
+        };
+        for (let r of MAINT_ROUTINES) {
+            let row = new St.BoxLayout({ style_class: 'nn-claude-session', x_expand: true });
+            let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
+            col.add_child(text(r.label, 'nn-claude-name'));
+            let info = detailOf(r.id);
+            col.add_child(text(info ? `${info} · ${r.desc}` : r.desc, 'nook-card-meta'));
+            row.add_child(col);
+            let isRunning = st.running === r.id;
+            let armed = st.armed === r.id;
+            let btn = new St.Button({
+                style_class: 'nn-dev-chip',
+                label: isRunning ? '…' : armed ? 'Confirm' : 'Run',
+                can_focus: true,
+                reactive: !st.running,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            btn.connect('clicked', () => {
+                if (r.confirm && !armed) {
+                    st.armed = r.id;
+                    this._updateDevTab();
+                    return;
+                }
+                this._runMaintRoutine(r.id);
+            });
+            row.add_child(btn);
+            ui.list.add_child(row);
+        }
+
+        // ---- Admin & dev-setup scripts ----
+        ui.list.add_child(text('ADMIN & SCRIPTS', 'nook-card-eyebrow nn-claude-group'));
+        for (let a of buildAdminCommands(data)) {
+            let row = new St.BoxLayout({ style_class: 'nn-claude-session', x_expand: true });
+            let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
+            col.add_child(text(a.label, 'nn-claude-name'));
+            col.add_child(text(a.desc, 'nook-card-meta'));
+            row.add_child(col);
+            let btn = new St.Button({ style_class: 'nn-dev-chip', label: 'Terminal', can_focus: true,
+                y_align: Clutter.ActorAlign.CENTER });
+            btn.connect('clicked', () => this._openTerminal(a.dir, a.cmd, { hold: true }));
+            row.add_child(btn);
+            ui.list.add_child(row);
+        }
+        this._resizeDevTab();
     },
 
     // ================================================================ ports

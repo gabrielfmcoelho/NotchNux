@@ -24,6 +24,8 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import { AlertQueue, powerAlertFor, memoryAlertFor } from '../helpers/alerts.js';
+import { parseFailedUnits, failedUnitsAlert } from '../helpers/maintenance.js';
+import { run } from '../helpers/proc.js';
 import { ClipboardHistory } from '../helpers/clipboard.js';
 import { LyricsService, lineAt } from '../helpers/lyrics.js';
 import { springTo, addPressFeedback } from '../helpers/motion.js';
@@ -180,6 +182,14 @@ export const LedgeFeatures = {
         this._memAlertState = null;
         this._memAlertId = 0;
         this._syncMemoryWatch();
+        this._failedUnitsId = 0;
+        if (this._config.isFeatureEnabled('failedUnitAlerts')) {
+            this._failedUnitsId = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, 12, () => {
+                this._failedUnitsId = 0;
+                this._checkFailedUnits();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
         this._updateTuck({ instant: true });
     },
 
@@ -188,6 +198,10 @@ export const LedgeFeatures = {
         this._clearTuckTimers();
         this._stopStatsTimer();
         this._stopMemoryWatch();
+        if (this._failedUnitsId) {
+            GLib.Source.remove(this._failedUnitsId);
+            this._failedUnitsId = 0;
+        }
         this._stopLyricsTick();
         this._removeOsdHook();
         if (this._scrollId) {
@@ -239,6 +253,10 @@ export const LedgeFeatures = {
             break;
         case 'vpnAlerts':
             this._syncVpnPoll?.();
+            break;
+        case 'failedUnitAlerts':
+            if (!on && this._alerts.current?.kind === 'systemd')
+                this._dismissAlert();
             break;
         }
         this._invalidateTab('launcher');
@@ -610,6 +628,30 @@ export const LedgeFeatures = {
                     onClick: () => this._openTab('system'),
                 });
             }
+        });
+    },
+
+    _checkFailedUnits() {
+        if (this._destroyed || !this._config.isFeatureEnabled('failedUnitAlerts'))
+            return;
+        let query = args => new Promise(resolve =>
+            run(['systemctl', ...args], { timeoutS: 8, procs: this._dev?.procs }, r => resolve(r.out || '')));
+        Promise.all([
+            query(['--failed', '--no-legend', '--no-pager', '--plain']),
+            query(['--user', '--failed', '--no-legend', '--no-pager', '--plain']),
+        ]).then(([sysOut, usrOut]) => {
+            if (this._destroyed || !this._config.isFeatureEnabled('failedUnitAlerts'))
+                return;
+            let units = [...parseFailedUnits(sysOut, 'system'), ...parseFailedUnits(usrOut, 'user')];
+            let alert = failedUnitsAlert(units);
+            if (!alert)
+                return;
+            this._pushAlert({
+                kind: 'systemd', ms: 7000,
+                icon: 'dialog-error-symbolic', color: SYS.red,
+                title: alert.title, value: alert.value, valueColor: SYS.red,
+                onClick: () => this._openDevView?.('maint'),
+            });
         });
     },
 
