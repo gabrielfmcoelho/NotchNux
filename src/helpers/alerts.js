@@ -178,3 +178,57 @@ export function memoryAlertFor(state, snap) {
     }
     return { alert, state: { high, critical } };
 }
+
+export const ALERT_HISTORY_MAX = 15;
+const DEDUP_WINDOW_MS = 5000;
+
+// In-memory ring buffer of recent non-instant pill alerts so missed events
+// (VPN drops, high RAM, failed units, agent completions) remain reachable.
+export class AlertHistory {
+    constructor(max = ALERT_HISTORY_MAX) {
+        this._max = max;
+        this._items = [];
+        this._seq = 1;
+    }
+
+    record(alert, nowMs = Date.now()) {
+        if (!alert || alert.instant || !alert.title)
+            return false;
+        let head = this._items[0];
+        if (head && head.kind === alert.kind && head.title === alert.title
+            && head.value === (alert.value || '') && (nowMs - head.at) <= DEDUP_WINDOW_MS) {
+            return false;
+        }
+        this._items.unshift({
+            id: this._seq++,
+            kind: alert.kind || 'info',
+            icon: alert.icon || 'dialog-information-symbolic',
+            color: alert.color || '#7aa2ff',
+            title: String(alert.title),
+            value: alert.value ? String(alert.value) : '',
+            at: nowMs,
+            onClick: typeof alert.onClick === 'function' ? alert.onClick : null,
+            read: false,
+        });
+        if (this._items.length > this._max)
+            this._items.length = this._max;
+        return true;
+    }
+
+    get items() {
+        return [...this._items];
+    }
+
+    get unreadCount() {
+        return this._items.filter(i => !i.read).length;
+    }
+
+    markAllRead() {
+        for (let i of this._items)
+            i.read = true;
+    }
+
+    clear() {
+        this._items = [];
+    }
+}

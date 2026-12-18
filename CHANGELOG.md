@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Agent command center, live Antigravity sessions, command dropdown & alerts drawer
+- **Claude approvals & questions**: inline pending-actions card inside
+  `Claude → Sessions` (with `[1/N]` queue counter, color-coded risk badges,
+  readable `key: value` MCP args, compact red/green diff preview for small
+  `Edit`/`Write` calls, inline **Deny with note…** input, and clickable buttons
+  for single multiple-choice `AskUserQuestion` prompts). High-context sessions
+  (`≥ 80% ctx`) also show a quick `/compact` button.
+- **Live Antigravity sessions & alerts**: tails active Antigravity
+  conversations (`src/tools/agy-sessions.py`) into the pill dots and
+  `Claude → Sessions`, with completion/question alerts that focus the
+  Antigravity window on click.
+- **Interactive command bar dropdown**: `/` and `?` searches render up to 5
+  arrow-key/click-selectable rows in the command bar.
+- **Recent Alerts drawer**: bell icon with unread dot in the header opens a
+  history of the last 15 pill alerts with relative age, click-to-act, and Clear.
+
 ### Added — Remote reinstall, Maintenance tab, VPN alerts, quick commands & token tracking
 - **Update & Reinstall…** in the `⋯` menu runs `src/tools/reinstall.sh` (pulls
   from the tracked GitHub remote and runs `install.sh --no-prompt`), storing

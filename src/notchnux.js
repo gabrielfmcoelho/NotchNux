@@ -1294,6 +1294,24 @@ export const NotchNux = GObject.registerClass({
         this._tabHosts = new Map();
         this._leavingHosts = new Set();
 
+        // Recent alerts history bell with unread indicator dot.
+        this._alertBellButton = new St.Button({
+            style_class: 'notchnux-more-btn', reactive: true, can_focus: true,
+            accessible_name: 'Recent alerts', y_align: Clutter.ActorAlign.CENTER });
+        let bellStack = new St.Widget({ layout_manager: new Clutter.BinLayout() });
+        bellStack.add_child(new St.Icon({ icon_name: 'preferences-system-notifications-symbolic', icon_size: 16 }));
+        this._alertBellDot = new St.Widget({
+            style_class: 'nn-bell-dot',
+            x_align: Clutter.ActorAlign.END,
+            y_align: Clutter.ActorAlign.START,
+            visible: false,
+        });
+        bellStack.add_child(this._alertBellDot);
+        this._alertBellButton.set_child(bellStack);
+        addPressFeedback(this._alertBellButton);
+        this._alertBellButton.connect('clicked', () => this._openAlertHistoryOverlay());
+        this._attachTrayTooltip(this._alertBellButton, 'Recent alerts', () => true);
+
         // Grid: every tab and toggle, and where header shortcuts are picked.
         this._gridButton = new St.Button({
             style_class: 'notchnux-more-btn nn-grid-btn', reactive: true, can_focus: true,
@@ -1304,8 +1322,10 @@ export const NotchNux = GObject.registerClass({
         this._attachTrayTooltip(this._gridButton, 'All', () => this._activeTab !== 'launcher');
 
         headerWrap.add_child(rail);
+        headerWrap.add_child(this._alertBellButton);
         headerWrap.add_child(this._gridButton);
         headerWrap.add_child(this._moreButton);
+        this._syncAlertBell?.();
         this._dashboard.add_child(headerWrap);
         this._dashboard.add_child(this._buildCommandBar());
         this._dashboard.add_child(this._contentContainer);

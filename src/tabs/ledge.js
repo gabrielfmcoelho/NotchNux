@@ -23,7 +23,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import { AlertQueue, powerAlertFor, memoryAlertFor } from '../helpers/alerts.js';
+import { AlertQueue, AlertHistory, powerAlertFor, memoryAlertFor } from '../helpers/alerts.js';
 import { parseFailedUnits, failedUnitsAlert } from '../helpers/maintenance.js';
 import { run } from '../helpers/proc.js';
 import { ClipboardHistory } from '../helpers/clipboard.js';
@@ -144,6 +144,7 @@ export const LedgeFeatures = {
 
     _initLedge() {
         this._alerts = new AlertQueue();
+        this._alertHistory = new AlertHistory();
         this._alertShowing = false;
         this._alertTimerId = 0;
         this._tucked = false;
@@ -297,6 +298,8 @@ export const LedgeFeatures = {
     _pushAlert(alert) {
         if (this._destroyed || !this._alertBar)
             return;
+        if (this._alertHistory?.record(alert))
+            this._syncAlertBell?.();
         if (!this._canShowAlert()) {
             // Feedback for a key press is pointless later; the rest wait.
             if (!alert.instant)
@@ -601,6 +604,77 @@ export const LedgeFeatures = {
             GLib.Source.remove(this._memAlertId);
             this._memAlertId = 0;
         }
+    },
+
+    _syncAlertBell() {
+        let dot = this._alertBellDot;
+        if (!dot)
+            return;
+        dot.visible = (this._alertHistory?.unreadCount ?? 0) > 0;
+    },
+
+    _openAlertHistoryOverlay() {
+        if (!this._alertHistory)
+            return;
+        this._alertHistory.markAllRead();
+        this._syncAlertBell();
+        let ov = this._openScanOverlay({ title: 'Recent Alerts', onClose: null });
+        let render = () => {
+            if (this._scanOverlay !== ov)
+                return;
+            ov.body.destroy_all_children();
+            let items = this._alertHistory.items;
+            if (!items.length) {
+                ov.body.add_child(new St.Label({
+                    text: 'No recent alerts',
+                    style_class: 'nook-scan-row-sub',
+                    x_align: Clutter.ActorAlign.CENTER,
+                }));
+                return;
+            }
+            for (let it of items) {
+                let btn = new St.Button({
+                    style_class: 'nook-scan-row',
+                    reactive: !!it.onClick,
+                    can_focus: !!it.onClick,
+                    x_expand: true,
+                });
+                let row = new St.BoxLayout({ x_expand: true });
+                row.add_child(new St.Icon({
+                    icon_name: it.icon, icon_size: 16,
+                    style_class: 'nook-scan-row-icon',
+                    style: `color: ${it.color};`,
+                    y_align: Clutter.ActorAlign.CENTER,
+                }));
+                let col = new St.BoxLayout({ ...VERTICAL, x_expand: true });
+                col.add_child(lbl(it.title, 'nook-scan-row-name'));
+                if (it.value)
+                    col.add_child(lbl(it.value, 'nook-scan-row-sub'));
+                row.add_child(col);
+                row.add_child(lbl(ago(it.at), 'nook-scan-row-sub'));
+                btn.set_child(row);
+                if (it.onClick) {
+                    btn.connect('clicked', () => {
+                        this._closeScanOverlay();
+                        it.onClick();
+                    });
+                }
+                ov.body.add_child(btn);
+            }
+            let clearBtn = new St.Button({
+                style_class: 'nook-clear-btn',
+                label: 'Clear alerts',
+                can_focus: true,
+                x_align: Clutter.ActorAlign.END,
+            });
+            clearBtn.connect('clicked', () => {
+                this._alertHistory.clear();
+                this._syncAlertBell();
+                render();
+            });
+            ov.body.add_child(clearBtn);
+        };
+        render();
     },
 
     _checkMemoryAlert() {

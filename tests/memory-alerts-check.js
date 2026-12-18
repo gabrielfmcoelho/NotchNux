@@ -2,7 +2,7 @@
 // Tests parseMeminfo, memoryAlertFor, AlertQueue memory alerts, and memoryAlerts config flag.
 import GLib from 'gi://GLib';
 import {
-    AlertQueue, ALERT_MS, parseMeminfo, memoryAlertFor,
+    AlertQueue, AlertHistory, ALERT_HISTORY_MAX, ALERT_MS, parseMeminfo, memoryAlertFor,
     MEM_HIGH_PCT, MEM_HIGH_RESET_PCT, MEM_CRIT_PCT, MEM_CRIT_RESET_PCT,
 } from '../src/helpers/alerts.js';
 import { ConfigStore, FEATURE_DEFS } from '../src/helpers/config.js';
@@ -121,6 +121,24 @@ const eq = (a, b, what) => ok(JSON.stringify(a) === JSON.stringify(b), `${what}:
     c.setFeatureEnabled('memoryAlerts', false);
     const again = new ConfigStore({ readFile: p => { try { return GLib.file_get_contents(p)[1]; } catch (e) { return null; } } });
     eq(again.isFeatureEnabled('memoryAlerts'), false, 'memoryAlerts toggle round-trips');
+}
+
+// ---- AlertHistory ----
+{
+    const h = new AlertHistory();
+    ok(!h.record({ kind: 'level', title: 'Volume', value: '50%', instant: true }, 1000), 'instant alerts skipped');
+    ok(h.record({ kind: 'vpn', title: 'Forti disconnected', value: 'Click to reconnect' }, 1000), 'records alert');
+    ok(!h.record({ kind: 'vpn', title: 'Forti disconnected', value: 'Click to reconnect' }, 3000), 'deduplicates within 5s');
+    ok(h.record({ kind: 'vpn', title: 'Forti disconnected', value: 'Click to reconnect' }, 7000), 'records again after 5s');
+    eq(h.unreadCount, 2, 'unread count tracks new alerts');
+    h.markAllRead();
+    eq(h.unreadCount, 0, 'markAllRead clears unread count');
+    for (let i = 0; i < 20; i++)
+        h.record({ kind: 'k', title: `A${i}`, value: `${i}` }, 10000 + i * 10000);
+    eq(h.items.length, ALERT_HISTORY_MAX, 'history capped at ALERT_HISTORY_MAX');
+    eq(h.items[0].title, 'A19', 'newest item first');
+    h.clear();
+    eq(h.items.length, 0, 'clear empties history');
 }
 
 print(`ok (${n} checks)`);
