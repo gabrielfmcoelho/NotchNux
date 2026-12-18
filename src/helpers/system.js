@@ -9,6 +9,7 @@ import NM from 'gi://NM';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { logError, logDebug } from './log.js';
 import { watchRecords } from './proc.js';
+import { parseMeminfo } from './alerts.js';
 
 export class SystemHelper {
     constructor() {
@@ -400,35 +401,35 @@ export class SystemHelper {
     // --- RAM and Swap Usage ---
     // Returns the last sample at once and refreshes it in the background when
     // it is older than 1.5 s, so callers never wait on file IO.
-    _readMeminfo() {
+    _readMeminfo(onUpdate = null) {
         let now = GLib.get_monotonic_time();
         if (!this._meminfoBusy && (now - (this._meminfoStamp || 0)) >= 1500000) {
             this._meminfoBusy = true;
             this._readFileAsync('/proc/meminfo', text => {
                 this._meminfoBusy = false;
                 this._parseMeminfo(text);
+                onUpdate?.(this._meminfoCache);
             }, () => { this._meminfoBusy = false; });
+        } else if (onUpdate && this._meminfoCache?.sampled) {
+            onUpdate(this._meminfoCache);
         }
-        return this._meminfoCache ?? { ram: 0, swap: 0 };
+        return this._meminfoCache ?? {
+            ram: 0, swap: 0, hasSwap: false, sampled: false,
+            memTotalKb: 0, memAvailableKb: 0, swapTotalKb: 0, swapFreeKb: 0,
+        };
     }
 
     _parseMeminfo(text) {
         try {
-            let cache = { ram: 0, swap: 0 };
-            let memTotal = 0, memAvailable = 0, swapTotal = 0, swapFree = 0;
-            for (let line of text.split('\n')) {
-                if (line.startsWith('MemTotal:')) memTotal = Number(line.replace(/\D/g, ''));
-                else if (line.startsWith('MemAvailable:')) memAvailable = Number(line.replace(/\D/g, ''));
-                else if (line.startsWith('SwapTotal:')) swapTotal = Number(line.replace(/\D/g, ''));
-                else if (line.startsWith('SwapFree:')) swapFree = Number(line.replace(/\D/g, ''));
-            }
-            if (memTotal > 0) cache.ram = Math.round(((memTotal - memAvailable) / memTotal) * 100);
-            if (swapTotal > 0) cache.swap = Math.round(((swapTotal - swapFree) / swapTotal) * 100);
-            this._meminfoCache = cache;
+            this._meminfoCache = parseMeminfo(text);
             this._meminfoStamp = GLib.get_monotonic_time();
         } catch (e) {
             logError('Error reading meminfo', e);
         }
+    }
+
+    getMemoryInfo() {
+        return this._readMeminfo();
     }
 
     getRamUsage() {

@@ -23,7 +23,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import { AlertQueue, powerAlertFor } from '../helpers/alerts.js';
+import { AlertQueue, powerAlertFor, memoryAlertFor } from '../helpers/alerts.js';
 import { ClipboardHistory } from '../helpers/clipboard.js';
 import { LyricsService, lineAt } from '../helpers/lyrics.js';
 import { springTo, addPressFeedback } from '../helpers/motion.js';
@@ -56,6 +56,7 @@ const REVEAL_DWELL_MS = 350;
 // still reaching for it.
 const IDLE_TUCK_MS = 4000;
 const STATS_INTERVAL_S = 2;
+const MEM_ALERT_INTERVAL_S = 10;
 const EVENT_HEADS_UP_MIN = 5;
 const LAUNCHER_COLS = 5;
 const LONG_PRESS_MS = 480;
@@ -176,6 +177,9 @@ export const LedgeFeatures = {
 
         this._syncPillStopwatch();
         this._syncPillStats();
+        this._memAlertState = null;
+        this._memAlertId = 0;
+        this._syncMemoryWatch();
         this._updateTuck({ instant: true });
     },
 
@@ -183,6 +187,7 @@ export const LedgeFeatures = {
         this._clearAlertTimer();
         this._clearTuckTimers();
         this._stopStatsTimer();
+        this._stopMemoryWatch();
         this._stopLyricsTick();
         this._removeOsdHook();
         if (this._scrollId) {
@@ -225,6 +230,11 @@ export const LedgeFeatures = {
             break;
         case 'notchHud':
             if (!on && this._alerts.current?.kind === 'level')
+                this._dismissAlert();
+            break;
+        case 'memoryAlerts':
+            this._syncMemoryWatch();
+            if (!on && this._alerts.current?.kind === 'memory')
                 this._dismissAlert();
             break;
         }
@@ -544,6 +554,60 @@ export const LedgeFeatures = {
                 icon: snap.level <= 10 ? 'battery-level-10-symbolic' : 'battery-level-20-symbolic',
                 color: SYS.red, title: 'Low Battery', value: `${snap.level}%`, valueColor: SYS.red });
         }
+    },
+
+    _syncMemoryWatch() {
+        if (!this._config.isFeatureEnabled('memoryAlerts')) {
+            this._stopMemoryWatch();
+            this._memAlertState = null;
+            return;
+        }
+        if (this._memAlertId)
+            return;
+        this._checkMemoryAlert();
+        this._memAlertId = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, MEM_ALERT_INTERVAL_S, () => {
+            if (this._destroyed || !this._config.isFeatureEnabled('memoryAlerts')) {
+                this._memAlertId = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            this._checkMemoryAlert();
+            return GLib.SOURCE_CONTINUE;
+        });
+    },
+
+    _stopMemoryWatch() {
+        if (this._memAlertId) {
+            GLib.Source.remove(this._memAlertId);
+            this._memAlertId = 0;
+        }
+    },
+
+    _checkMemoryAlert() {
+        this._system?._readMeminfo?.(snap => {
+            if (this._destroyed || !this._config.isFeatureEnabled('memoryAlerts'))
+                return;
+            let { alert, state } = memoryAlertFor(this._memAlertState, snap);
+            this._memAlertState = state;
+            if (!alert)
+                return;
+            if (alert.type === 'critical') {
+                this._pushAlert({
+                    kind: 'memory', ms: 6000,
+                    icon: 'dialog-warning-symbolic', color: SYS.red,
+                    title: alert.hasSwap ? 'Critical Memory' : 'Critical Memory · No Swap',
+                    value: `${alert.ram}%`, valueColor: SYS.red,
+                    onClick: () => this._openTab('system'),
+                });
+            } else {
+                this._pushAlert({
+                    kind: 'memory', ms: 4500,
+                    icon: 'dialog-warning-symbolic', color: SYS.orange,
+                    title: alert.hasSwap ? 'High Memory' : 'High Memory · No Swap',
+                    value: `${alert.ram}%`, valueColor: SYS.orange,
+                    onClick: () => this._openTab('system'),
+                });
+            }
+        });
     },
 
     _onOutputChanged(info) {

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Swap meter and high memory alerts
+- The Tray tab's System card now shows a **Swap** meter alongside Memory,
+  flagging `off` in amber when no swap is active.
+- Optional **High memory alerts** (on by default, toggle in Preferences →
+  Features) show a banner in the pill when RAM usage crosses 85 % or 95 %
+  (with hysteresis so hovering near a threshold doesn't repeat alerts), noting
+  `No Swap` when swap is disabled; click the banner to open the System tab.
+
 ### Added — a wardrobe that fits, and houses to choose
 - **Clothes drawn at the animal's own scale**: hats, scarves and the rest now
   sit right on the animal instead of floating near it. Three slots: head,

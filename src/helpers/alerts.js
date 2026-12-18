@@ -18,6 +18,7 @@ export const ALERT_MS = {
     power: 3000,
     headphones: 3000,
     calendar: 8000,
+    memory: 5000,
     app: 3000,
 };
 
@@ -117,4 +118,63 @@ export function powerAlertFor(prev, next) {
         return null;
     let crossed = LOW_BATTERY_THRESHOLDS.some(t => prev.level > t && next.level <= t);
     return crossed ? { type: 'low', level: next.level } : null;
+}
+
+// Parse /proc/meminfo into percentages, raw kB values, and swap availability.
+export function parseMeminfo(text) {
+    let memTotal = 0, memAvailable = 0, swapTotal = 0, swapFree = 0;
+    for (let line of (text || '').split('\n')) {
+        if (line.startsWith('MemTotal:')) memTotal = Number(line.replace(/\D/g, ''));
+        else if (line.startsWith('MemAvailable:')) memAvailable = Number(line.replace(/\D/g, ''));
+        else if (line.startsWith('SwapTotal:')) swapTotal = Number(line.replace(/\D/g, ''));
+        else if (line.startsWith('SwapFree:')) swapFree = Number(line.replace(/\D/g, ''));
+    }
+    return {
+        ram: memTotal > 0 ? Math.round(((memTotal - memAvailable) / memTotal) * 100) : 0,
+        swap: swapTotal > 0 ? Math.round(((swapTotal - swapFree) / swapTotal) * 100) : 0,
+        hasSwap: swapTotal > 0,
+        sampled: memTotal > 0,
+        memTotalKb: memTotal,
+        memAvailableKb: memAvailable,
+        swapTotalKb: swapTotal,
+        swapFreeKb: swapFree,
+    };
+}
+
+export const MEM_HIGH_PCT = 85;
+export const MEM_HIGH_RESET_PCT = 75;
+export const MEM_CRIT_PCT = 95;
+export const MEM_CRIT_RESET_PCT = 88;
+
+// Decide whether a memory sample deserves an alert, with hysteresis so
+// hovering near a threshold doesn't repeat alerts.
+// `state` is null on the first sample (records baseline, never alerts at login).
+// Returns { alert, state } where `alert` is null or { type: 'high'|'critical', ram, hasSwap }.
+export function memoryAlertFor(state, snap) {
+    if (!snap || !snap.sampled)
+        return { alert: null, state };
+    if (!state) {
+        return {
+            alert: null,
+            state: { high: snap.ram >= MEM_HIGH_PCT, critical: snap.ram >= MEM_CRIT_PCT },
+        };
+    }
+    let high = state.high;
+    let critical = state.critical;
+    let alert = null;
+
+    if (snap.ram <= MEM_HIGH_RESET_PCT)
+        high = false;
+    if (snap.ram <= MEM_CRIT_RESET_PCT)
+        critical = false;
+
+    if (snap.ram >= MEM_CRIT_PCT && !critical) {
+        critical = true;
+        high = true;
+        alert = { type: 'critical', ram: snap.ram, hasSwap: !!snap.hasSwap };
+    } else if (snap.ram >= MEM_HIGH_PCT && !high) {
+        high = true;
+        alert = { type: 'high', ram: snap.ram, hasSwap: !!snap.hasSwap };
+    }
+    return { alert, state: { high, critical } };
 }

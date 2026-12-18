@@ -237,6 +237,7 @@ export const FEATURE_DEFS = [
     { id: 'mirrorTray',        label: 'Mirror top-bar indicators', description: 'Show the top bar’s extension and status icons inside the Tray tab, so you can reach them with the panel hidden.', default: true },
     { id: 'notchHud',          label: 'Volume & brightness in the notch', description: 'Show volume, brightness and other on-screen levels as a short alert in the notch instead of GNOME’s centre pop-up.', default: true },
     { id: 'powerAlerts',       label: 'Charging & low battery alerts', description: 'A short alert when you plug in the charger or the battery drops to 20 % and 10 %.', default: true },
+    { id: 'memoryAlerts',      label: 'High memory alerts',   description: 'A short alert in the notch when RAM usage reaches 85 % or 95 %.', default: true },
     { id: 'headphoneAlerts',   label: 'Headphone alerts',     description: 'A short alert when headphones or a Bluetooth headset become the audio output.', default: true },
     { id: 'eventHeadsUp',      label: 'Event heads-up',       description: 'A heads-up in the notch 5 minutes before a calendar event starts.', default: true },
     { id: 'autoHide',          label: 'Hide when idle',       description: 'Tuck the notch into the top edge while nothing is happening. It comes back for music, timers and alerts, or when you rest the pointer at the top centre.', default: false },

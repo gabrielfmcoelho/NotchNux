@@ -193,6 +193,7 @@ const TrayFeatures = {
         this._trayMeters = {
             cpu: this._ccMeter(sysCard, 'CPU'),
             ram: this._ccMeter(sysCard, 'Memory'),
+            swap: this._ccMeter(sysCard, 'Swap'),
             disk: this._ccMeter(sysCard, 'Disk'),
         };
         let net = new St.BoxLayout({ style_class: 'nn-cc-meter nn-cc-net', x_expand: true });
@@ -398,7 +399,14 @@ const TrayFeatures = {
         if (this._destroyed || !this._trayMeters) return;
         let m = this._trayMeters;
         this._setMeter(m.cpu, this._system.getCpuUsage(), animate);
-        this._setMeter(m.ram, this._system.getRamUsage(), animate);
+        let mem = this._system.getMemoryInfo();
+        this._setMeter(m.ram, mem.ram, animate);
+        if (!mem.sampled)
+            this._setMeter(m.swap, 0, false, '–', false);
+        else if (!mem.hasSwap)
+            this._setMeter(m.swap, 100, false, 'off', true);
+        else
+            this._setMeter(m.swap, mem.swap, animate);
         this._setMeter(m.disk, this._system.getDiskUsage(), animate);
         m.net.down.set_text(this._system.getNetDownLabel());
         m.net.up.set_text(this._system.getNetUpLabel());
