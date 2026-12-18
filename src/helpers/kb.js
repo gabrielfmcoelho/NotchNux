@@ -1,0 +1,164 @@
+// Local Obsidian Knowledge Base (dev-kb) helpers — pure, zero GNOME Shell imports.
+// Tested directly under `gjs -m tests/kb-check.js`.
+
+export const KB_VAULT_NAME = 'dev-kb';
+export const KB_QMD_URL = 'http://127.0.0.1:8181';
+
+export function obsidianOpenUri(vault = KB_VAULT_NAME, file = '') {
+    const v = encodeURIComponent(String(vault || KB_VAULT_NAME));
+    const f = String(file ?? '').trim().replace(/^\/+/, '');
+    if (!f)
+        return `obsidian://open?vault=${v}`;
+    return `obsidian://open?vault=${v}&file=${encodeURIComponent(f)}`;
+}
+
+export function obsidianGraphUri(vault = KB_VAULT_NAME, hasAdvancedUri = false) {
+    const v = encodeURIComponent(String(vault || KB_VAULT_NAME));
+    if (hasAdvancedUri)
+        return `obsidian://advanced-uri?vault=${v}&commandid=${encodeURIComponent('graph:open')}`;
+    return `obsidian://open?vault=${v}`;
+}
+
+export function slugifyKb(text) {
+    const s = String(text ?? '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 56);
+    return s || 'quick-note';
+}
+
+export function formatQuickCaptureMarkdown(text, dateIso = '2026-01-01') {
+    const body = String(text ?? '').trim();
+    const title = body.split('\n')[0].slice(0, 80) || 'Quick capture';
+    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(String(dateIso)) ? String(dateIso) : '2026-01-01';
+    return [
+        '---',
+        'type: concept',
+        'scope: cross-repo',
+        'repos: []',
+        'status: draft',
+        'verified: auto-draft',
+        'distiller: notchnux-quick',
+        'tags: [quick-capture]',
+        `updated: ${safeDate}`,
+        'sources: []',
+        '---',
+        '',
+        `# ${title}`,
+        '',
+        body,
+        '',
+    ].join('\n');
+}
+
+export function parseLintCounts(lintMd) {
+    const txt = String(lintMd ?? '');
+    const grab = (re) => {
+        const m = re.exec(txt);
+        return m ? parseInt(m[1], 10) : 0;
+    };
+    return {
+        total: grab(/Total de notas:\*\*\s*(\d+)/i),
+        broken: grab(/Links quebrados:\*\*\s*(\d+)/i),
+        orphans: grab(/Notas órfãs:\*\*\s*(\d+)/i),
+        stale: grab(/desatualizadas \(stale\):\*\*\s*(\d+)/i),
+        inbox: grab(/Rascunhos no inbox:\*\*\s*(\d+)/i),
+    };
+}
+
+export function parseIndexCounts(indexMd) {
+    const txt = String(indexMd ?? '');
+    const sectionCount = (header) => {
+        const re = new RegExp(`^##\\s+.*\\(\\x60?${header}/?\\x60?\\)\\s*\\((\\d+)\\)`, 'mi');
+        const m = re.exec(txt);
+        return m ? parseInt(m[1], 10) : 0;
+    };
+    return {
+        pitfalls: sectionCount('pitfalls'),
+        decisions: sectionCount('decisions'),
+        patterns: sectionCount('patterns'),
+        concepts: sectionCount('concepts'),
+        questions: sectionCount('questions'),
+        repos: sectionCount('repos'),
+        inbox: sectionCount('inbox'),
+    };
+}
+
+export function searchKbIndex(indexMd, query, limit = 8) {
+    const raw = String(query ?? '').trim().toLowerCase();
+    const tokens = raw.split(/\s+/).filter(Boolean);
+    const out = [];
+    for (const line of String(indexMd ?? '').split('\n')) {
+        if (!line.startsWith('- [['))
+            continue;
+        const m = /^- \[\[([^\]|]+)(?:\|([^\]]+))?\]\]\s*(?:\(`([^`]*)`\))?(.*)$/.exec(line);
+        if (!m)
+            continue;
+        const stem = m[1].trim();
+        const title = (m[2] || m[1]).trim();
+        const meta = (m[3] || '').trim();
+        const rest = (m[4] || '').trim();
+        const summary = rest.includes('—') ? rest.split('—').slice(1).join('—').trim() : rest.replace(/`#[^`]+`/g, '').trim();
+        const hay = `${stem} ${title} ${meta} ${rest}`.toLowerCase();
+        if (tokens.length > 0 && !tokens.every(t => hay.includes(t)))
+            continue;
+        const score = tokens.length === 0 ? 1 : tokens.reduce((acc, t) => acc + (title.toLowerCase().includes(t) ? 3 : 1), 0);
+        out.push({ stem, title, meta, summary, score });
+    }
+    out.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
+    return out.slice(0, Math.max(1, limit));
+}
+
+export function distillerStatusLabel(cooldownObj, nowSec = Math.floor(Date.now() / 1000)) {
+    const cd = cooldownObj && typeof cooldownObj === 'object' ? cooldownObj : {};
+    const claudeUntil = Number(cd.claude || 0);
+    const agyUntil = Number(cd.agy || 0);
+    if (claudeUntil <= nowSec)
+        return { provider: 'claude', label: 'Claude · ready', ok: true };
+    if (agyUntil <= nowSec)
+        return { provider: 'agy', label: 'AGY · ready', ok: true };
+    return { provider: 'fallback', label: 'Fallback', ok: false };
+}
+
+export function parseKbState({
+    tasksObj = {},
+    indexMd = '',
+    inboxFiles = [],
+    lintMd = '',
+    openQuestionsCount = null,
+    cooldownObj = {},
+    qmdOk = false,
+    qmdMemBytes = 0,
+    hasAdvancedUri = false,
+    nowSec = Math.floor(Date.now() / 1000),
+} = {}) {
+    const taskList = Object.values(tasksObj && typeof tasksObj === 'object' ? tasksObj : {})
+        .filter(t => t && typeof t === 'object')
+        .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+    const activeTasks = taskList.filter(t => t.status === 'active');
+    const idxCounts = parseIndexCounts(indexMd);
+    const lintCounts = parseLintCounts(lintMd);
+    const inbox = [...(inboxFiles || [])]
+        .filter(f => typeof f === 'string' && f.endsWith('.md'))
+        .sort()
+        .reverse();
+    return {
+        qmd: {
+            ok: Boolean(qmdOk),
+            memMb: qmdMemBytes > 0 ? Math.round(qmdMemBytes / (1024 * 1024)) : 0,
+        },
+        distiller: distillerStatusLabel(cooldownObj, nowSec),
+        hasAdvancedUri: Boolean(hasAdvancedUri),
+        counts: {
+            activeTasks: activeTasks.length,
+            inbox: inbox.length,
+            openQuestions: openQuestionsCount !== null ? openQuestionsCount : idxCounts.questions,
+            stale: lintCounts.stale,
+        },
+        tasks: taskList.slice(0, 15),
+        inbox,
+    };
+}

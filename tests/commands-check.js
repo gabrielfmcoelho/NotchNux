@@ -51,5 +51,10 @@ ok(parseCommand('/pow', TABS).kind === 'search' && parseCommand('/pow', TABS).ma
 eq(parseCommand('/zzzznope', TABS), { kind: 'search', query: 'zzzznope', matches: [] }, 'unmatched slash search');
 ok(searchCommands('tok', TABS).some(m => m.id === 'tokens'), 'searchCommands finds tokens');
 ok(searchCommands('cal', TABS).some(m => m.kind === 'tab' && m.id === 'calendar'), 'searchCommands finds calendar tab');
+eq(parseCommand('kb', TABS).value, 'kb', 'kb opens KB view');
+eq(parseCommand('graph', TABS).action, 'kb-graph', 'graph opens Obsidian Graph View');
+eq(parseCommand('lint', TABS).action, 'kb-lint', 'lint runs kb-lint');
+eq(parseCommand('kb remember this pattern', TABS), { kind: 'kb-capture', text: 'remember this pattern' }, 'kb capture prefix');
+eq(parseCommand('kb? keycloak drift', TABS), { kind: 'kb-search', query: 'keycloak drift' }, 'kb search prefix');
 
 print(`commands-check: ${n} checks passed`);

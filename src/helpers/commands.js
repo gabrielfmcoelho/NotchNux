@@ -89,6 +89,9 @@ export const QUICK_ACTIONS = [
     { id: 'prune', aliases: [], action: 'maint-run', value: 'docker-prune-containers', label: 'Prune stopped Docker containers' },
     { id: 'tokens', aliases: ['usage', 'ai'], action: 'claude-view', value: 'tokens', label: 'Open Claude & Antigravity tokens' },
     { id: 'agy', aliases: ['antigravity', 'agents'], action: 'claude-view', value: 'sessions', label: 'Open Agents (Claude & Antigravity)' },
+    { id: 'kb', aliases: ['vault', 'obsidian', 'brain'], action: 'claude-view', value: 'kb', label: 'Open Knowledge Base (dev-kb)' },
+    { id: 'graph', aliases: ['kb-graph'], action: 'kb-graph', label: 'Open Obsidian Graph View' },
+    { id: 'lint', aliases: ['kb-lint'], action: 'kb-lint', label: 'Run Knowledge Base lint' },
     { id: 'ram', aliases: ['swap', 'memory'], action: 'tab', value: 'system', label: 'Open System meters' },
     { id: 'vpn', aliases: [], action: 'vpn-toggle', label: 'Toggle VPN' },
     { id: 'lock', aliases: [], action: 'system-action', value: 'lock-screen', label: 'Lock screen' },
@@ -148,6 +151,13 @@ export function parseCommand(text, tabs) {
             return matches[0].kind === 'tab' ? { kind: 'tab', id: matches[0].id } : matches[0];
         return { kind: 'search', query: q, matches };
     }
+
+    const kbSearch = /^kb\?\s+(.+)$/i.exec(raw);
+    if (kbSearch)
+        return { kind: 'kb-search', query: kbSearch[1].trim() };
+    const kbCap = /^kb\s+(.+)$/i.exec(raw);
+    if (kbCap)
+        return { kind: 'kb-capture', text: kbCap[1].trim() };
 
     if (/^[tn]$/i.test(raw)) return { kind: 'empty' };
     const prefixed = /^([tn])\s+(.+)$/i.exec(raw);

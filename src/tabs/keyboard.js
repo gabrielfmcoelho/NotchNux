@@ -254,6 +254,12 @@ const KeyboardFeatures = {
         case 'task': return `Add task '${cmd.text}'${cmd.starred ? ' \u2605' : ''}`;
         case 'focus': return `Start ${cmd.minutes} min focus`;
         case 'calc': return cmd.error ? cmd.error : `= ${formatCalc(cmd.value)} \u2014 Enter copies`;
+        case 'kb-capture':
+            this._kbQuickCapture?.(cmd.text);
+            return true;
+        case 'kb-search':
+            this._openKbSearch?.(cmd.query);
+            return true;
         case 'tab': return `Open ${this._tabs[cmd.id]?.label ?? cmd.id}`;
         case 'action': return cmd.label;
         case 'help': return '/bal · /perf · /maint · /prune · /tokens · /reinstall · /vpn · /lock';
@@ -286,7 +292,7 @@ const KeyboardFeatures = {
         } catch (e) {
             logError('command failed', e);
         }
-        let staysOpen = cmd.kind === 'calc' || cmd.kind === 'tab'
+        let staysOpen = cmd.kind === 'calc' || cmd.kind === 'tab' || cmd.kind === 'kb-search'
             || (cmd.kind === 'action' && (cmd.action === 'dev-view' || cmd.action === 'claude-view' || cmd.action === 'tab'));
         if (handled && !staysOpen)
             this.collapse();
@@ -314,6 +320,12 @@ const KeyboardFeatures = {
             }
             return true;
         }
+        case 'kb-capture':
+            this._kbQuickCapture?.(cmd.text);
+            return true;
+        case 'kb-search':
+            this._openKbSearch?.(cmd.query);
+            return true;
         case 'tab':
             this._switchTab(cmd.id);
             return true;
@@ -334,7 +346,19 @@ const KeyboardFeatures = {
             case 'claude-view':
                 this._openClaudeView?.(cmd.value);
                 return true;
-            case 'tab':
+            case 'kb-graph':
+                this._openKbGraph?.();
+                return true;
+            case 'kb-lint':
+                this._runKbLint?.();
+                return true;
+            case 'kb-capture':
+            this._kbQuickCapture?.(cmd.text);
+            return true;
+        case 'kb-search':
+            this._openKbSearch?.(cmd.query);
+            return true;
+        case 'tab':
                 this._switchTab(cmd.value);
                 return true;
             case 'vpn-toggle':

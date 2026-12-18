@@ -1,0 +1,70 @@
+// Run: gjs -m tests/kb-check.js  (exit 1 on the first failure)
+import {
+    KB_VAULT_NAME, obsidianOpenUri, obsidianGraphUri,
+    slugifyKb, formatQuickCaptureMarkdown, parseLintCounts,
+    searchKbIndex, distillerStatusLabel, parseKbState,
+} from '../src/helpers/kb.js';
+
+let n = 0;
+function ok(cond, what) {
+    n++;
+    if (!cond) {
+        printerr(`FAIL: ${what}`);
+        imports.system.exit(1);
+    }
+}
+const eq = (a, b, what) => ok(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} !== ${JSON.stringify(b)}`);
+
+eq(obsidianOpenUri(KB_VAULT_NAME, ''), 'obsidian://open?vault=dev-kb', 'open vault root');
+eq(obsidianOpenUri(KB_VAULT_NAME, 'daily/2026-12-18'), 'obsidian://open?vault=dev-kb&file=daily%2F2026-12-18', 'open daily note');
+eq(obsidianGraphUri(KB_VAULT_NAME, false), 'obsidian://open?vault=dev-kb', 'graph fallback uri');
+eq(obsidianGraphUri(KB_VAULT_NAME, true), 'obsidian://advanced-uri?vault=dev-kb&commandid=graph%3Aopen', 'graph advanced uri');
+
+eq(slugifyKb('Atenção: Erro 401 no Gestor!'), 'atencao-erro-401-no-gestor', 'slugify diacritics');
+const md = formatQuickCaptureMarkdown('Testar fallback do agy CLI', '2026-12-18');
+ok(md.includes('distiller: notchnux-quick') && md.includes('updated: 2026-12-18') && md.includes('# Testar fallback do agy CLI'), 'quick capture frontmatter');
+
+const lintSample = `
+- **Total de notas:** 46
+- **Links quebrados:** 0
+- **Notas órfãs:** 1
+- **Notas possivelmente desatualizadas (stale):** 3
+- **Rascunhos no inbox:** 2
+`;
+eq(parseLintCounts(lintSample), { total: 46, broken: 0, orphans: 1, stale: 3, inbox: 2 }, 'parseLintCounts');
+
+const idxSample = `
+## Armadilhas Conhecidas (\`pitfalls/\`) (1)
+- [[kc-clock-drift|Clock drift Keycloak]] (\`sead/reviewed\`) \`#keycloak\` — iat in the future
+## Questões Abertas (\`questions/\`) (1)
+- [[q-swap|Enable zram?]] (\`cross-repo/auto-draft\`) — check 12 GiB RAM
+`;
+const hits = searchKbIndex(idxSample, 'keycloak drift');
+eq(hits.length, 1, 'searchKbIndex hits');
+eq(hits[0].stem, 'kc-clock-drift', 'searchKbIndex stem');
+eq(searchKbIndex(idxSample, 'zzzz').length, 0, 'searchKbIndex no hit');
+
+eq(distillerStatusLabel({ claude: 100 }, 200).provider, 'claude', 'distiller claude ready');
+eq(distillerStatusLabel({ claude: 500, agy: 100 }, 200).provider, 'agy', 'distiller agy failover');
+eq(distillerStatusLabel({ claude: 500, agy: 600 }, 200).provider, 'fallback', 'distiller fallback');
+
+const st = parseKbState({
+    tasksObj: {
+        a: { status: 'active', repo: 'gestor-v2', updated_at: '2026-12-18T12:00:00' },
+        b: { status: 'done', repo: 'Bridge', updated_at: '2026-12-18T11:00:00' },
+    },
+    indexMd: idxSample,
+    inboxFiles: ['2026-12-18-foo.md', 'ignore.txt'],
+    lintMd: lintSample,
+    cooldownObj: { claude: 500, agy: 100 },
+    qmdOk: true,
+    qmdMemBytes: 42 * 1024 * 1024,
+    hasAdvancedUri: true,
+    nowSec: 200,
+});
+eq(st.counts, { activeTasks: 1, inbox: 1, openQuestions: 1, stale: 3 }, 'parseKbState counts');
+eq(st.qmd, { ok: true, memMb: 42 }, 'parseKbState qmd');
+eq(st.distiller.provider, 'agy', 'parseKbState distiller');
+eq(st.hasAdvancedUri, true, 'parseKbState advanced uri');
+
+print(`kb-check: ${n} checks passed`);
