@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Remote reinstall, Maintenance tab, VPN alerts, quick commands & token tracking
+- **Update & Reinstall…** in the `⋯` menu runs `src/tools/reinstall.sh` (pulls
+  from the tracked GitHub remote and runs `install.sh --no-prompt`), storing
+  `.source-dir` and `.installed-commit` in the extension folder.
+- **Maintenance view (`Dev → Maint`) & failed systemd unit alerts**: alerts
+  shortly after login when any system or user systemd unit has failed; scans
+  reclaimable Docker/Go/uv/npm caches and journal size; runs safe cleanups
+  (including **Stop loop** on restarting Docker containers) and opens sudo /
+  `dev-setup` scripts in your terminal.
+- **VPN disconnect alerts & uptime**: alerts when Tailscale or Forti drops
+  unexpectedly (click to reconnect) and shows connected uptime in the Tray row.
+- **Command bar quick actions & search**: supports bare keywords (`bal`, `perf`,
+  `saver`, `maint`, `prune`, `tokens`, `ram`, `vpn`, `reinstall`, `lock`,
+  `suspend`) and `/` or `?` command search.
+- **Tokens view (`Claude → Tokens`)**: tracks local **Claude Code** and
+  **Antigravity** token usage (Today / 7 days, cache hit %, per-model split,
+  and live Claude rate limits) via an incremental byte-offset scanner
+  (`src/tools/token-stats.py`).
+
 ### Added — Swap meter and high memory alerts
 - The Tray tab's System card now shows a **Swap** meter alongside Memory,
   flagging `off` in amber when no swap is active.

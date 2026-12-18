@@ -55,6 +55,7 @@ import {
     CLAUDE_DIR, remoteAtStartup, setRemoteAtStartup, editorApp,
 } from '../helpers/claude.js';
 import { run, killAll } from '../helpers/proc.js';
+import { fmtTokens, shortModelName, parseTokenReport } from '../helpers/tokens.js';
 import { readTextAsync } from '../helpers/productivity.js';
 import { fmt } from '../helpers/format.js';
 import { addPressFeedback } from '../helpers/motion.js';
@@ -80,7 +81,7 @@ const REQUEST_MAX_AGE_US = (HOOK_TIMEOUT_S - SWEEP_S - 5) * 1e6;
 // A click this soon after a banner (re)appears is the tail of a double-click
 // meant for the one before it.
 const CLICK_GUARD_US = 500 * 1000;
-const CLAUDE_VIEWS = [['sessions', 'Sessions'], ['mcp', 'MCP'], ['rules', 'Rules'], ['plugins', 'Plugins']];
+const CLAUDE_VIEWS = [['sessions', 'Sessions'], ['tokens', 'Tokens'], ['mcp', 'MCP'], ['rules', 'Rules'], ['plugins', 'Plugins']];
 const OVERRIDE_TEXT = { 'name-only': 'name only', 'user-invocable-only': 'only when you ask' };
 const OVERRIDE_COLOR = { on: SYS.green, off: SYS.red };
 const SCOPE_TEXT = { local: 'local', project: 'project' };
@@ -99,7 +100,7 @@ const MCP_TEXT = {
 };
 // What the header's editor button opens next to ~/.claude, per view.
 const HOME_DIR = GLib.get_home_dir();
-const VIEW_FILE = { sessions: SETTINGS_PATH, rules: SETTINGS_PATH, mcp: `${HOME_DIR}/.claude.json`, plugins: null };
+const VIEW_FILE = { sessions: SETTINGS_PATH, tokens: null, rules: SETTINGS_PATH, mcp: `${HOME_DIR}/.claude.json`, plugins: null };
 const lookupApp = id => Shell.AppSystem.get_default().lookup_app(id)?.get_app_info() ?? null;
 const ALERT_ICON = { approval: 'dialog-warning-symbolic', question: 'dialog-question-symbolic', done: 'object-select-symbolic' };
 
@@ -154,6 +155,7 @@ const ClaudeFeatures = {
             monitor: null, monitorId: 0, debounceId: 0, sweepId: 0,
             cancellable: null, seq: 0, pillSig: '',
             mcp: { auth: null, check: null, running: false, error: '' },
+            tokens: { data: null, loading: false, error: '', at: 0, window: 'today' },
             // seq: newest load wins; key: the live folders a load covered.
             rules: { files: [], loaded: false, loading: false, seq: 0, key: null, error: '', armed: null },
             extras: { plugins: null, skills: [], overrides: [], loaded: false, loading: false, seq: 0, pseq: 0, key: null,
@@ -768,6 +770,30 @@ const ClaudeFeatures = {
         sessionsView.add_child(scrolled(list));
         panel.add_child(sessionsView);
 
+        // ---- Tokens (Claude Code + Antigravity) ----
+        let tokensView = new St.BoxLayout({ ...VERTICAL, x_expand: true });
+        let tokHead = new St.BoxLayout({ style_class: 'nn-claude-head', x_expand: true });
+        let tokSeg = new St.BoxLayout({ style_class: 'nook-segmented', y_align: Clutter.ActorAlign.CENTER });
+        let tokWinBtns = {};
+        for (let [wid, wlabel] of [['today', 'Today'], ['week', '7 days']]) {
+            let b = new St.Button({ style_class: 'nook-segment', label: wlabel, can_focus: true });
+            b.connect('clicked', () => {
+                this._claude.tokens.window = wid;
+                this._updateClaudeTokens(this._claudeUi.tokens);
+                this._resizeClaudeTab();
+            });
+            tokSeg.add_child(b);
+            tokWinBtns[wid] = b;
+        }
+        tokHead.add_child(tokSeg);
+        tokHead.add_child(new St.Widget({ x_expand: true }));
+        let tokRefresh = iconBtn('view-refresh-symbolic', 'nook-mini-btn', () => this._loadClaudeTokens(true), 'Refresh tokens');
+        tokHead.add_child(tokRefresh);
+        tokensView.add_child(tokHead);
+        let tokensList = new St.BoxLayout({ style_class: 'nn-claude-list', ...VERTICAL, x_expand: true });
+        tokensView.add_child(scrolled(tokensList));
+        panel.add_child(tokensView);
+
         // ---- MCP ----
         let mcpView = new St.BoxLayout({ ...VERTICAL, x_expand: true });
         let head = new St.BoxLayout({ style_class: 'nn-claude-head', x_expand: true });
@@ -811,8 +837,9 @@ const ClaudeFeatures = {
         panel.add_child(pluginsView);
 
         this._mount(panel);
-        this._claudeUi = { segBtns, views: { sessions: sessionsView, mcp: mcpView, rules: rulesView, plugins: pluginsView },
+        this._claudeUi = { segBtns, views: { sessions: sessionsView, tokens: tokensView, mcp: mcpView, rules: rulesView, plugins: pluginsView },
             editBtn, rc, five, week, resets, list, sig: null, ages: [],
+            tokens: { winBtns: tokWinBtns, list: tokensList, sig: null },
             mcp: { meta, btn: checkBtn, list: mcpList, sig: null },
             rules: { modeBtns, note: modeNote, list: rulesList, sig: null },
             extras: { note: extrasNote, list: extrasList, sig: null } };
@@ -839,6 +866,8 @@ const ClaudeFeatures = {
     // Switch views (and open the Claude tab if it isn't up).
     _openClaudeView(id) {
         this._claudeView = id;
+        if (id === 'tokens')
+            this._loadClaudeTokens();
         if (id === 'rules')
             this._claude.rules.loaded = false;
         if (id === 'plugins')
@@ -930,6 +959,9 @@ const ClaudeFeatures = {
         this._updateClaudeMetas(ui);
 
         this._updateClaudeMcp(ui.mcp);
+        if (view === 'tokens')
+            this._loadClaudeTokens();
+        this._updateClaudeTokens(ui.tokens);
         // Load on open, and again when the live folders change (sessions
         // usually arrive after the view opens). Sessions reads the user's
         // settings too, for the Remote Control switch.
@@ -945,6 +977,93 @@ const ClaudeFeatures = {
 
     _claudeFoldersKey() {
         return [...new Set([...this._claude.sessions.values()].map(s => s.cwd).filter(Boolean))].sort().join('\n');
+    },
+
+    // ---- Tokens view (Claude Code + Antigravity) ----
+    _loadClaudeTokens(force = false) {
+        let t = this._claude.tokens;
+        if (t.loading || (!force && Date.now() - t.at < 30000))
+            return;
+        t.loading = true;
+        let script = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent()
+            .get_child('tools').get_child('token-stats.py').get_path();
+        run(['python3', script], { timeoutS: 10 }, r => {
+            t.loading = false;
+            if (this._destroyed)
+                return;
+            t.at = Date.now();
+            let parsed = r.ok ? parseTokenReport(r.out) : null;
+            t.data = parsed;
+            t.error = parsed ? '' : (r.err?.trim() || 'Could not read token logs');
+            this._updateClaudeTokens(this._claudeUi?.tokens);
+            this._resizeClaudeTab();
+        });
+    },
+
+    _updateClaudeTokens(ui) {
+        if (!ui)
+            return;
+        let t = this._claude.tokens;
+        let win = t.window || 'today';
+        for (let [wid, b] of Object.entries(ui.winBtns)) {
+            if (wid === win)
+                b.add_style_class_name('nook-segment-active');
+            else
+                b.remove_style_class_name('nook-segment-active');
+        }
+        let u = this._claude.usage;
+        let sig = JSON.stringify([win, t.loading, t.error, t.data, u?.fiveHour?.pct, u?.weekly?.pct]);
+        if (sig === ui.sig)
+            return;
+        ui.sig = sig;
+        ui.list.destroy_all_children();
+        if (t.error && !t.data) {
+            ui.list.add_child(text(t.error, 'nook-card-meta'));
+            return;
+        }
+        if (!t.data) {
+            ui.list.add_child(text('Scanning local token logs…', 'nook-card-meta'));
+            return;
+        }
+
+        const addCard = (eyebrow, bucket, extraLine, models = []) => {
+            let card = new St.BoxLayout({ style_class: 'nn-cc-card nn-cc-list', ...VERTICAL, x_expand: true });
+            card.add_child(text(eyebrow, 'nook-card-eyebrow'));
+            let top = new St.BoxLayout({ x_expand: true });
+            top.add_child(text(`${fmtTokens(bucket.total)} tokens`, 'nn-claude-name', { x_expand: true }));
+            top.add_child(text(`${bucket.turns} turns`, 'nook-card-meta'));
+            card.add_child(top);
+            let parts = [`in ${fmtTokens(bucket.input)}`];
+            if (bucket.cacheRead > 0) parts.push(`cached ${fmtTokens(bucket.cacheRead)} (${bucket.cacheHitPct}%)`);
+            if (bucket.cacheWrite > 0) parts.push(`write ${fmtTokens(bucket.cacheWrite)}`);
+            parts.push(`out ${fmtTokens(bucket.output)}`);
+            card.add_child(text(parts.join(' · '), 'nook-card-meta'));
+            if (extraLine)
+                card.add_child(text(extraLine, 'nook-card-meta'));
+            for (let m of models.slice(0, 3)) {
+                let row = new St.BoxLayout({ x_expand: true });
+                row.add_child(text(shortModelName(m.model), 'nook-card-meta', { x_expand: true }));
+                row.add_child(text(fmtTokens(m.total), 'nook-card-meta'));
+                card.add_child(row);
+            }
+            ui.list.add_child(card);
+        };
+
+        let comb = t.data.combined[win];
+        addCard(`COMBINED · ${win === 'today' ? 'TODAY' : 'LAST 7 DAYS'}`, comb, '');
+
+        let cl = t.data.claude;
+        let clExtra = [
+            u?.fiveHour ? `5-hour ${Math.round(u.fiveHour.pct)}%` : null,
+            u?.weekly ? `weekly ${Math.round(u.weekly.pct)}%` : null,
+        ].filter(Boolean).join(' · ');
+        addCard('CLAUDE CODE', cl[win], clExtra, win === 'today' ? cl.byModelToday : cl.byModelWeek);
+
+        let ag = t.data.antigravity;
+        let agExtra = ag.activeConversations > 0
+            ? `${ag.activeConversations} active conversation${ag.activeConversations === 1 ? '' : 's'}`
+            : 'No recent conversations';
+        addCard('ANTIGRAVITY', ag[win], agExtra, win === 'today' ? ag.byModelToday : ag.byModelWeek);
     },
 
     // ---- Rules view ----
