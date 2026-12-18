@@ -27,3 +27,7 @@ sleep 1
 nnx_shot tray-share
 # A click stops the share (the notch stays open) and the tile goes back
 nnx_check tray-stop "(() => { const n = $NNX; const t = n._trayUi.tiles.shot; t.btn.emit('clicked', 1); const r = [globalThis.__fh.stopCalls, t.title.text, n.isExpanded]; n.collapse(); return r; })()" '[1,"Screenshot",true]'
+
+# GNOME's own screencast (the screenshot UI's property): the tile reads Recording, a click stops it
+nnx_check tray-recording "(() => { const n = $NNX; n.expand(); n._switchTab('system'); Main.screenshotUI._setScreencastInProgress(true); const t = n._trayUi.tiles.shot; return [t.title.text, t.btn.accessible_name, n._pillShare.icon_name === 'media-record-symbolic']; })()" '["Recording","Stop recording",true]'
+nnx_check tray-recording-stop "(() => { const n = $NNX; const t = n._trayUi.tiles.shot; t.btn.emit('clicked', 1); const r = [Main.screenshotUI.screencast_in_progress, t.title.text]; n.collapse(); return r; })()" '[false,"Screenshot"]'
