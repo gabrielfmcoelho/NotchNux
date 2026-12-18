@@ -18,6 +18,7 @@ import {
     parsePluginList, parseSkillMeta, skillOverride, setSkillOverride, skillSources, parseEnviron, mcpCheckOutcome,
     MANAGED_SETTINGS_PATH, effectiveSkill, skillEdit, remoteAtStartup, setRemoteAtStartup,
     installedEditors, editorApp,
+    classifyRisk, extractQuestion, formatRequestDetails,
 } from '../src/helpers/claude.js';
 import { ConfigStore } from '../src/helpers/config.js';
 
@@ -580,5 +581,42 @@ eq(runActivity(actIn), ['', 0], 'activity: 204 → no output, exit 0');
 eq(activitySeen, actIn, 'activity: server got the hook input');
 activityServer.disconnect();
 GLib.spawn_command_line_sync(`rm -rf ${GLib.shell_quote(home)}`);
+
+// ---- risk badges, diff preview, deny note & AskUserQuestion ----
+eq(classifyRisk(req('Read', { file_path: '/etc/hosts' })), { level: 'safe', label: 'Read-only' }, 'risk: Read');
+eq(classifyRisk(req('Edit', { file_path: '/a.js' })), { level: 'edit', label: 'File edit' }, 'risk: Edit');
+eq(classifyRisk(req('Bash', { command: 'npm test' })), { level: 'shell', label: 'Shell' }, 'risk: safe Bash');
+eq(classifyRisk(req('Bash', { command: 'sudo apt remove foo' })), { level: 'danger', label: 'Destructive' }, 'risk: sudo Bash');
+eq(classifyRisk(req('Bash', { command: 'git push origin main' })), { level: 'danger', label: 'Destructive' }, 'risk: git push');
+eq(classifyRisk(req('mcp__gestor__buscar_tarefas', { q: 'x' })), { level: 'safe', label: 'Read-only' }, 'risk: read MCP');
+eq(classifyRisk(req('mcp__gestor__excluir_tarefa', { id: 1 })), { level: 'danger', label: 'Destructive' }, 'risk: delete MCP');
+
+const askReq = req('AskUserQuestion', {
+    questions: [{
+        question: 'Which approach?',
+        header: 'Approach',
+        multiSelect: false,
+        options: [{ label: 'Option A', description: 'Fast' }, { label: 'Option B', description: 'Safe' }],
+    }],
+});
+ok(!passThrough(askReq), 'single-choice AskUserQuestion is held for notch');
+eq(extractQuestion(askReq).options.map(o => o.label), ['Option A', 'Option B'], 'extractQuestion parses options');
+ok(passThrough(req('AskUserQuestion', { questions: [{ question: 'a', options: [{ label: '1' }, { label: '2' }] }, { question: 'b', options: [{ label: '3' }, { label: '4' }] }] })),
+    'multi-question AskUserQuestion goes to terminal');
+ok(passThrough(req('AskUserQuestion', { questions: [{ question: 'a', multiSelect: true, options: [{ label: '1' }, { label: '2' }] }] })),
+    'multiSelect AskUserQuestion goes to terminal');
+eq(JSON.parse(decisionBody('answer', askReq, 'Option A')).hookSpecificOutput.decision.updatedInput.answers,
+    { 'Which approach?': 'Option A' }, 'answer decisionBody includes answers map');
+eq(JSON.parse(decisionBody('deny', req('Bash', { command: 'ls' }), 'Use rg instead')).hookSpecificOutput.decision,
+    { behavior: 'deny', message: 'Use rg instead' }, 'deny decisionBody passes custom note');
+
+const smallEdit = formatRequestDetails(req('Edit', { file_path: '/a.js', old_string: 'const x = 1;', new_string: 'const x = 2;' }));
+ok(smallEdit.isSmallDiff && smallEdit.diffLines.length === 2, 'small Edit produces previewable diff');
+eq(smallEdit.diffLines.map(d => d.sign), ['-', '+'], 'diff signs are - then +');
+const bigEdit = formatRequestDetails(req('Edit', { file_path: '/a.js', old_string: 'a\n'.repeat(12), new_string: 'b' }));
+ok(!bigEdit.isSmallDiff, 'large Edit stays non-small');
+const smallWrite = formatRequestDetails(req('Write', { file_path: '/a.txt', content: 'hello\nworld' }));
+ok(smallWrite.isSmallDiff && smallWrite.diffLines.length === 2, 'small Write produces previewable diff');
+eq(formatRequestDetails(req('mcp__s__t', { foo: 'bar', count: 3 })).summary, 'foo: bar\ncount: 3', 'MCP formatted as key: value');
 
 print(`claude-check: ${n} checks passed`);

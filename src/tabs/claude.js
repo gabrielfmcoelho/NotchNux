@@ -48,6 +48,7 @@ import {
     parseSession, procStat, isLive, alertFor,
     parseUsage, sortSessions, pillDots, companionMood, fmtAge,
     APPROVE_PATH, HOOK_TIMEOUT_S, approveSocketPath, passThrough, asksAtOnce, describeRequest, decisionBody, describeActivity, activityFromPrefix, ACTIVITY_PATH,
+    classifyRisk, extractQuestion, formatRequestDetails,
     MCP_AUTH_PATH, parseNeedsAuth, newAuthNames, parseMcpList, mcpSummary, claudeBinary,
     SAFE_MODES, rulesOf, removeRule, setDefaultMode, claudeSettingsFiles, readSettingsAsync, writeSettingsAsync,
     SETTINGS_PATH, parsePluginList, parseSkillMeta, setSkillOverride, skillSources, parseEnviron,
@@ -595,21 +596,23 @@ const ClaudeFeatures = {
         // terminal answer would never look like one (seenWaiting stays false).
         this._queueClaudeRead();
         this._presentClaudeRequest();
+        this._updateClaudeTab(false);
     },
 
-    _answerClaudeRequest(r, kind) {
+    _answerClaudeRequest(r, kind, note = '') {
         let c = this._claude;
         let i = c.requests.indexOf(r);
         if (i < 0)
             return;
         c.requests.splice(i, 1);
-        this._replyClaude(r.msg, 200, decisionBody(kind, r.req));
+        this._replyClaude(r.msg, 200, decisionBody(kind, r.req, note));
         // The one on screen: move on to the next, or spring back to the pill.
         if (r === c.shown) {
             c.shown = null;
             if (this._peekSticky && !this._presentClaudeRequest(true))
                 this._hideNotificationPeek();
         }
+        this._updateClaudeTab(false);
     },
 
     // After each sessions read. A request is over when its session moved on:
@@ -638,10 +641,15 @@ const ClaudeFeatures = {
     // banner already up. Returns whether a Claude banner is showing.
     _presentClaudeRequest(replace = false) {
         let c = this._claude;
-        let r = c?.requests.find(x => x.ready);
+        let ready = c?.requests.filter(x => x.ready) ?? [];
+        let r = ready[0];
         if (!r || this.isExpanded || this._isExpanding || (this._peekSticky && !replace))
             return false;
         let s = [...c.sessions.values()].find(x => x.sessionId && x.sessionId === r.sessionId);
+        let qPrefix = ready.length > 1 ? `[1/${ready.length}] ` : '';
+        let question = extractQuestion(r.req);
+        let risk = classifyRisk(r.req);
+        let details = formatRequestDetails(r.req);
         let { title, body, exact, always } = describeRequest(r.req, s?.name);
         // Clicking the banner or Open terminal hands the prompt back to the
         // terminal (no decision) and brings it forward: the banner goes away.
@@ -656,17 +664,28 @@ const ClaudeFeatures = {
             if (GLib.get_monotonic_time() - r.shownAt >= CLICK_GUARD_US)
                 fn();
         } });
-        let answer = (label, kind) => act(label, () => this._answerClaudeRequest(r, kind));
-        // Allow only what the banner shows in full; the rest is approved in
-        // the terminal.
-        let actions = exact ? [answer('Allow', 'allow')] : [act('Open terminal', toTerminal)];
+        let answer = (label, kind, note = '') => act(label, () => this._answerClaudeRequest(r, kind, note));
+        if (question) {
+            let who = s?.name || 'Claude Code';
+            let actions = question.options.map(o => answer(o.label, 'answer', o.label));
+            actions.push(act('Terminal', toTerminal));
+            this._showNotificationPeek(`${qPrefix}${who} asks`, question.question,
+                new Gio.ThemedIcon({ name: 'dialog-question-symbolic' }), null, actions,
+                { sticky: true, onMainClick: toTerminal });
+            return !!this._peekSticky;
+        }
+        let shownBody = /^mcp__/.test(r.req?.tool_name ?? '') && details.summary ? details.summary : body;
+        if (risk.level === 'danger')
+            shownBody = `[${risk.label}] ${shownBody}`;
+        let canAllow = exact || details.isSmallDiff;
+        let actions = canAllow ? [answer('Allow', 'allow')] : [act('Open terminal', toTerminal)];
         // Only a plain allow rule for this tool, and the banner says which.
         if (always) {
             actions.push(answer('Always allow', 'always'));
-            body = `${body}\nAlways allow adds ${always}`;
+            shownBody = `${shownBody}\nAlways allow adds ${always}`;
         }
         actions.push(answer('Deny', 'deny'));
-        this._showNotificationPeek(title, body, new Gio.ThemedIcon({ name: 'dialog-warning-symbolic' }), null, actions,
+        this._showNotificationPeek(`${qPrefix}${title}`, shownBody, new Gio.ThemedIcon({ name: 'dialog-warning-symbolic' }), null, actions,
             { sticky: true, onMainClick: toTerminal });
         return !!this._peekSticky;
     },
@@ -766,6 +785,8 @@ const ClaudeFeatures = {
         let rcBox = new St.BoxLayout({ style_class: 'nn-cc-list', ...VERTICAL, x_expand: true });
         let rc = this._ccRow(rcBox, 'Remote Control for new sessions', () => this._toggleClaudeRemote());
         sessionsView.add_child(rcBox);
+        let pendingBox = new St.BoxLayout({ ...VERTICAL, x_expand: true, visible: false });
+        sessionsView.add_child(pendingBox);
         let list = new St.BoxLayout({ style_class: 'nn-claude-list', ...VERTICAL, x_expand: true });
         sessionsView.add_child(scrolled(list));
         panel.add_child(sessionsView);
@@ -838,7 +859,7 @@ const ClaudeFeatures = {
 
         this._mount(panel);
         this._claudeUi = { segBtns, views: { sessions: sessionsView, tokens: tokensView, mcp: mcpView, rules: rulesView, plugins: pluginsView },
-            editBtn, rc, five, week, resets, list, sig: null, ages: [],
+            editBtn, rc, five, week, resets, pendingBox, pendingSig: null, list, sig: null, ages: [],
             tokens: { winBtns: tokWinBtns, list: tokensList, sig: null },
             mcp: { meta, btn: checkBtn, list: mcpList, sig: null },
             rules: { modeBtns, note: modeNote, list: rulesList, sig: null },
@@ -933,6 +954,8 @@ const ClaudeFeatures = {
                 full && `full by ${fmt(new Date(full), { hour: 'numeric', minute: '2-digit' })} at this pace`,
                 u.weekly && `weekly ${fmtReset(u.weekly.resetsAt)}`].filter(Boolean).join(' · '));
 
+        this._updateClaudePending(ui);
+
         // ---- sessions: rebuild only when the set or a state changes ----
         let sessions = sortSessions(c.sessions.values());
         let sig = JSON.stringify(sessions.map(s => [s.pid, s.state, s.name, s.folder]));
@@ -977,6 +1000,104 @@ const ClaudeFeatures = {
 
     _claudeFoldersKey() {
         return [...new Set([...this._claude.sessions.values()].map(s => s.cwd).filter(Boolean))].sort().join('\n');
+    },
+
+    _updateClaudePending(ui) {
+        let box = ui?.pendingBox;
+        if (!box)
+            return;
+        let c = this._claude;
+        let ready = c.requests.filter(x => x.ready);
+        let sig = JSON.stringify(ready.map(r => [r.sessionId, r.at, r.req?.tool_name]));
+        if (sig === ui.pendingSig)
+            return;
+        ui.pendingSig = sig;
+        box.destroy_all_children();
+        box.visible = ready.length > 0;
+        if (!ready.length)
+            return;
+        let r = ready[0];
+        let s = [...c.sessions.values()].find(x => x.sessionId && x.sessionId === r.sessionId);
+        let risk = classifyRisk(r.req);
+        let question = extractQuestion(r.req);
+        let details = formatRequestDetails(r.req);
+        let { title, body, exact, always } = describeRequest(r.req, s?.name);
+        let riskColor = { safe: SYS.green, edit: SYS.blue, shell: SYS.orange, danger: SYS.red }[risk.level] ?? SYS.orange;
+
+        let card = new St.BoxLayout({ style_class: 'nn-cc-card nn-cc-list', ...VERTICAL, x_expand: true });
+        let head = new St.BoxLayout({ x_expand: true });
+        let countTag = ready.length > 1 ? `[1/${ready.length}] ` : '';
+        head.add_child(text(`${countTag}${question ? `${s?.name || 'Claude Code'} asks` : title}`, 'nn-claude-name', { x_expand: true }));
+        head.add_child(text(risk.label, 'nn-claude-badge', { style: `color: ${riskColor};` }));
+        card.add_child(head);
+
+        let toTerminal = () => {
+            if (s)
+                this._raiseClaudeTerminal(s.pid);
+            this._answerClaudeRequest(r, 'none');
+        };
+
+        if (question) {
+            card.add_child(text(question.question, 'nook-card-meta'));
+            let opts = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-top: 6px;' });
+            for (let o of question.options) {
+                let b = new St.Button({ style_class: 'nn-dev-chip', label: o.label, can_focus: true,
+                    accessible_name: o.description || o.label });
+                b.connect('clicked', () => this._answerClaudeRequest(r, 'answer', o.label));
+                opts.add_child(b);
+            }
+            let termBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Terminal', can_focus: true });
+            termBtn.connect('clicked', toTerminal);
+            opts.add_child(termBtn);
+            card.add_child(opts);
+        } else {
+            let preview = details.summary || body;
+            if (preview)
+                card.add_child(text(preview, 'nook-card-meta'));
+            if (details.diffLines.length) {
+                let diffBox = new St.BoxLayout({ ...VERTICAL, x_expand: true, style: 'margin-top: 4px;' });
+                for (let dl of details.diffLines) {
+                    let col = dl.sign === '-' ? SYS.red : SYS.green;
+                    let line = dl.text.length > 80 ? `${dl.text.slice(0, 79)}…` : dl.text;
+                    diffBox.add_child(text(`${dl.sign} ${line}`, 'nook-card-meta', { style: `color: ${col}; font-family: monospace;` }));
+                }
+                card.add_child(diffBox);
+            }
+            let btns = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-top: 6px;' });
+            if (exact || details.isSmallDiff) {
+                let allow = new St.Button({ style_class: 'nn-dev-chip', label: 'Allow', can_focus: true });
+                allow.connect('clicked', () => this._answerClaudeRequest(r, 'allow'));
+                btns.add_child(allow);
+            }
+            if (always) {
+                let alw = new St.Button({ style_class: 'nn-dev-chip', label: 'Always', can_focus: true,
+                    accessible_name: `Always allow adds ${always}` });
+                alw.connect('clicked', () => this._answerClaudeRequest(r, 'always'));
+                btns.add_child(alw);
+            }
+            let deny = new St.Button({ style_class: 'nn-dev-chip', label: 'Deny', can_focus: true });
+            deny.connect('clicked', () => this._answerClaudeRequest(r, 'deny'));
+            btns.add_child(deny);
+            let term = new St.Button({ style_class: 'nn-dev-chip', label: 'Terminal', can_focus: true });
+            term.connect('clicked', toTerminal);
+            btns.add_child(term);
+            card.add_child(btns);
+
+            let noteEntry = new St.Entry({
+                style_class: 'nook-command-entry',
+                hint_text: 'Deny with note… (Enter sends)',
+                can_focus: true,
+                x_expand: true,
+                style: 'margin-top: 6px;',
+            });
+            noteEntry.clutter_text.connect('activate', () => {
+                this._answerClaudeRequest(r, 'deny', noteEntry.get_text());
+            });
+            this._makeTypable?.(noteEntry);
+            card.add_child(noteEntry);
+        }
+        box.add_child(card);
+        this._resizeClaudeTab();
     },
 
     // ---- Tokens view (Claude Code + Antigravity) ----
@@ -1616,6 +1737,14 @@ const ClaudeFeatures = {
         btn.connect('clicked', () => this._raiseClaudeTerminal(s.pid));
         addPressFeedback(btn);
         line.add_child(btn);
+        let compactBtn = new St.Button({ style_class: 'nn-dev-chip', label: '/compact', can_focus: true,
+            visible: false, y_align: Clutter.ActorAlign.CENTER,
+            accessible_name: `Copy /compact and open ${s.name}’s terminal` });
+        compactBtn.connect('clicked', () => this._pasteToClaude(s, '/compact'));
+        line.add_child(compactBtn);
+        let metaEntry = (ui.metas ?? [])[(ui.metas ?? []).length - 1];
+        if (metaEntry)
+            metaEntry.compactBtn = compactBtn;
         for (let [icon, cmd, what] of [['phone-symbolic', '/rc', 'start Remote Control'],
             ['document-edit-symbolic', '/rename ', 'rename it']]) {
             line.add_child(iconBtn(icon, 'nook-mini-btn', () => this._pasteToClaude(s, cmd),
@@ -1629,7 +1758,7 @@ const ClaudeFeatures = {
     _updateClaudeMetas(ui) {
         let c = this._claude;
         let resized = false;
-        for (let { label, ctx, cost, s } of ui.metas ?? []) {
+        for (let { label, ctx, cost, compactBtn, s } of ui.metas ?? []) {
             // The list rebuilds on state changes only: read the live session.
             let st = c.sessions.get(s.pid)?.stats;
             let pct = st?.contextPct ?? null;
@@ -1638,6 +1767,8 @@ const ClaudeFeatures = {
                 ctx.set_text(`${pct}% ctx`);
                 ctx.set_style(`color: ${statColor(pct)};`);
             }
+            if (compactBtn)
+                compactBtn.visible = pct !== null && pct >= 80;
             cost.visible = st?.costUsd != null;
             if (cost.visible)
                 cost.set_text(fmtCost(st.costUsd));

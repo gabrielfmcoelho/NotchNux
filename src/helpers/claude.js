@@ -332,9 +332,45 @@ export function activityCommand(socketPath) {
 // inside a subagent Claude Code waits for the hook *before* showing its
 // dialog (holding it would hide the prompt); plan approval and questions
 // need more than allow/deny.
-const TERMINAL_ONLY = new Set(['ExitPlanMode', 'AskUserQuestion']);
+const TERMINAL_ONLY = new Set(['ExitPlanMode']);
+const hasHidden = s => {
+    let str = String(s ?? '');
+    return str.replace(HIDDEN, '\uFFFD') !== str;
+};
+
+// Extract a single multiple-choice AskUserQuestion prompt (2–4 options, not multiSelect)
+// so the notch can display clickable answer buttons. Returns null otherwise.
+export function extractQuestion(req) {
+    if (String(req?.tool_name ?? '') !== 'AskUserQuestion')
+        return null;
+    let qs = req?.tool_input?.questions;
+    if (!Array.isArray(qs) || qs.length !== 1)
+        return null;
+    let q = qs[0];
+    if (!q || q.multiSelect || typeof q.question !== 'string' || !q.question.trim())
+        return null;
+    if (hasHidden(q.question))
+        return null;
+    let opts = q.options;
+    if (!Array.isArray(opts) || opts.length < 2 || opts.length > 4)
+        return null;
+    let parsed = [];
+    for (let o of opts) {
+        if (!o || typeof o.label !== 'string' || !o.label.trim() || hasHidden(o.label))
+            return null;
+        parsed.push({ label: o.label.trim(), description: typeof o.description === 'string' ? o.description.trim() : '' });
+    }
+    return {
+        question: q.question.trim(),
+        header: typeof q.header === 'string' ? q.header.trim() : '',
+        options: parsed,
+    };
+}
+
 export function passThrough(req) {
     let tool = String(req?.tool_name ?? '');
+    if (tool === 'AskUserQuestion')
+        return !extractQuestion(req);
     return !!req?.agent_id || TERMINAL_ONLY.has(tool) || tool.startsWith('dialog');
 }
 
@@ -428,6 +464,74 @@ export function describeRequest(req, name = '') {
     return { title: `${who} wants to ${action}`, body: shown.body, exact, always: exact ? alwaysRules(req, tool) : null };
 }
 
+const DANGER_BASH = /(^|[;&|]\s*)(sudo|rm\s+-[^\s]*r|git\s+push|git\s+reset\s+--hard|mkfs|dd\s+|chmod|chown|apt(-get)?\s+(remove|purge)|systemctl\s+(stop|disable|restart)|docker\s+(rm|system\s+prune))|curl\b.*\|\s*(ba)?sh|>\s*\/etc\//i;
+const DANGER_MCP = /delete|remove|drop|kill|destroy|purge|excluir|arquivar/i;
+const SAFE_MCP = /^(get|list|search|read|fetch|find|buscar|consultar|inspect)/i;
+
+// Risk classification for badges on approval banners & inline cards.
+export function classifyRisk(req) {
+    let tool = String(req?.tool_name ?? '');
+    if (tool === 'AskUserQuestion')
+        return { level: 'safe', label: 'Question' };
+    if (tool === 'Read' || tool === 'Glob' || tool === 'Grep' || tool === 'WebSearch' || tool === 'WebFetch')
+        return { level: 'safe', label: 'Read-only' };
+    if (EDIT_TOOLS.has(tool))
+        return { level: 'edit', label: 'File edit' };
+    if (tool === 'Bash') {
+        let cmd = String(req?.tool_input?.command ?? '');
+        return DANGER_BASH.test(cmd)
+            ? { level: 'danger', label: 'Destructive' }
+            : { level: 'shell', label: 'Shell' };
+    }
+    let m = /^mcp__(.+?)__(.+)$/.exec(tool);
+    if (m) {
+        if (DANGER_MCP.test(m[2]))
+            return { level: 'danger', label: 'Destructive' };
+        if (SAFE_MCP.test(m[2]))
+            return { level: 'safe', label: 'Read-only' };
+        return { level: 'shell', label: 'Tool' };
+    }
+    return { level: 'shell', label: 'Tool' };
+}
+
+// Structured preview for inline cards and banners: readable MCP key:value lines
+// and compact red/green diff lines for small Edit/Write calls.
+export function formatRequestDetails(req) {
+    let tool = String(req?.tool_name ?? '');
+    let input = req?.tool_input && typeof req.tool_input === 'object' ? req.tool_input : {};
+    if (tool === 'Edit' && typeof input.old_string === 'string' && typeof input.new_string === 'string') {
+        let oldLines = input.old_string.split('\n');
+        let newLines = input.new_string.split('\n');
+        let all = [
+            ...oldLines.map(t => ({ sign: '-', text: t.replace(HIDDEN, '\uFFFD') })),
+            ...newLines.map(t => ({ sign: '+', text: t.replace(HIDDEN, '\uFFFD') })),
+        ];
+        let isSmallDiff = !hasHidden(input.old_string) && !hasHidden(input.new_string)
+            && all.length > 0 && all.length <= 10
+            && (input.old_string.length + input.new_string.length) <= 500;
+        return { summary: String(input.file_path ?? ''), diffLines: all.slice(0, 10), isSmallDiff };
+    }
+    if (tool === 'Write' && typeof input.content === 'string') {
+        let lines = input.content.split('\n');
+        let diffLines = lines.slice(0, 8).map(t => ({ sign: '+', text: t.replace(HIDDEN, '\uFFFD') }));
+        let isSmallDiff = !hasHidden(input.content) && lines.length <= 8 && input.content.length <= 400;
+        return { summary: String(input.file_path ?? ''), diffLines, isSmallDiff };
+    }
+    if (/^mcp__/.test(tool)) {
+        let lines = Object.entries(input).slice(0, 6).map(([k, v]) => {
+            let val = typeof v === 'string' ? v : JSON.stringify(v);
+            val = String(val ?? '').replace(HIDDEN, '\uFFFD').replace(/\n/g, ' ');
+            if (val.length > 80)
+                val = `${val.slice(0, 79).trimEnd()}…`;
+            return `${k}: ${val}`;
+        });
+        return { summary: lines.join('\n'), diffLines: [], isSmallDiff: false };
+    }
+    if (tool === 'Bash')
+        return { summary: String(input.command ?? '').replace(HIDDEN, '\uFFFD'), diffLines: [], isSmallDiff: false };
+    return { summary: describeRequest(req).body, diffLines: [], isSmallDiff: false };
+}
+
 const ACTIVITY_CHARS = 80;
 
 // One line, hidden characters masked, cut at ACTIVITY_CHARS.
@@ -486,14 +590,30 @@ export function describeActivity(req) {
     return oneLine(tool) || 'Working';
 }
 
-// The hook's HTTP response body for 'allow' | 'always' | 'deny' | 'none'.
+// The hook's HTTP response body for 'allow' | 'always' | 'deny' | 'answer' | 'none'.
 // "Always allow" sends Claude Code's own suggestions back unchanged, so the
 // rule lands where the terminal's option 2 would put it.
-export function decisionBody(kind, req) {
+export function decisionBody(kind, req, note = '') {
     if (kind === 'none')
         return '{}';
+    if (kind === 'answer') {
+        let q = extractQuestion(req);
+        if (!q)
+            return '{}';
+        let updatedInput = {
+            ...(req?.tool_input && typeof req.tool_input === 'object' ? req.tool_input : {}),
+            answers: { [q.question]: String(note ?? '') },
+        };
+        return JSON.stringify({
+            hookSpecificOutput: {
+                hookEventName: 'PermissionRequest',
+                decision: { behavior: 'allow', updatedInput },
+            },
+        });
+    }
+    let cleanNote = typeof note === 'string' ? note.trim() : '';
     let decision = kind === 'deny'
-        ? { behavior: 'deny', message: 'Denied from NotchNux' }
+        ? { behavior: 'deny', message: cleanNote || 'Denied from NotchNux' }
         : { behavior: 'allow' };
     if (kind === 'always' && Array.isArray(req?.permission_suggestions) && req.permission_suggestions.length)
         decision.updatedPermissions = req.permission_suggestions;
