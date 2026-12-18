@@ -2825,6 +2825,39 @@
     font-size: 11px;
     color: rgba(255, 255, 255, 0.55);
 }
+.nook-command-list {
+    spacing: 2px;
+    padding: 4px;
+    border-radius: 10px;
+    background-color: rgba(255, 255, 255, 0.05);
+}
+.nook-command-item {
+    padding: 6px 10px;
+    border-radius: 8px;
+}
+.nook-command-item:hover,
+.nook-command-item-active {
+    background-color: rgba(255, 255, 255, 0.12);
+}
+.nook-command-key {
+    font-size: 12px;
+    font-weight: 600;
+    color: white;
+    margin-right: 10px;
+    min-width: 78px;
+}
+.nook-command-desc {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.72);
+}
+.nn-bell-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 3px;
+    background-color: #ff453a;
+    margin-top: 2px;
+    margin-right: 2px;
+}
 
 /* ---- Pet tab: the companion up close ---- */
 .nn-pet-yard { padding: 8px 0 2px; spacing: 4px; }

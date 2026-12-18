@@ -148,8 +148,12 @@ const KeyboardFeatures = {
             style_class: 'nook-command-entry', hint_text: 'Task, 25 (focus), =math, /command, or a tab',
             can_focus: true, x_expand: true });
         this._commandHint = new St.Label({ style_class: 'nook-command-hint', text: '' });
+        this._commandList = new St.BoxLayout({ style_class: 'nook-command-list', ...VERTICAL, x_expand: true, visible: false });
+        this._commandItems = [];
+        this._commandIdx = 0;
         this._commandBar.add_child(this._commandEntry);
         this._commandBar.add_child(this._commandHint);
+        this._commandBar.add_child(this._commandList);
 
         let text = this._commandEntry.clutter_text;
         text.connect('text-changed', () => this._updateCommandHint());
@@ -157,10 +161,24 @@ const KeyboardFeatures = {
         // Connected before _makeTypable so Esc collapses (which releases the
         // grab) instead of only releasing it; EVENT_STOP skips _makeTypable's.
         text.connect('key-press-event', (a, ev) => {
-            if (ev.get_key_symbol() !== Clutter.KEY_Escape)
-                return Clutter.EVENT_PROPAGATE;
-            this.collapse();
-            return Clutter.EVENT_STOP;
+            let sym = ev.get_key_symbol();
+            if (sym === Clutter.KEY_Escape) {
+                this.collapse();
+                return Clutter.EVENT_STOP;
+            }
+            if (this._commandList?.visible && this._commandItems.length) {
+                if (sym === Clutter.KEY_Down) {
+                    this._commandIdx = (this._commandIdx + 1) % this._commandItems.length;
+                    this._renderCommandList();
+                    return Clutter.EVENT_STOP;
+                }
+                if (sym === Clutter.KEY_Up) {
+                    this._commandIdx = (this._commandIdx - 1 + this._commandItems.length) % this._commandItems.length;
+                    this._renderCommandList();
+                    return Clutter.EVENT_STOP;
+                }
+            }
+            return Clutter.EVENT_PROPAGATE;
         });
         this._makeTypable(this._commandEntry);
         return this._commandBar;
@@ -186,8 +204,49 @@ const KeyboardFeatures = {
     _updateCommandHint() {
         if (!this._commandHint)
             return;
-        this._commandHint.text = this._previewCommand(
-            parseCommand(this._commandEntry.get_text(), this._commandTabs()));
+        let cmd = parseCommand(this._commandEntry.get_text(), this._commandTabs());
+        if ((cmd.kind === 'help' || cmd.kind === 'search') && cmd.matches?.length) {
+            this._commandItems = cmd.matches.slice(0, 5);
+            this._commandIdx = 0;
+            this._commandHint.visible = false;
+            this._commandList.visible = true;
+            this._renderCommandList();
+        } else {
+            this._commandItems = [];
+            this._commandIdx = 0;
+            if (this._commandList) {
+                this._commandList.visible = false;
+                this._commandList.destroy_all_children();
+            }
+            this._commandHint.visible = true;
+            this._commandHint.text = this._previewCommand(cmd);
+        }
+    },
+
+    _renderCommandList() {
+        let list = this._commandList;
+        if (!list)
+            return;
+        list.destroy_all_children();
+        this._commandItems.forEach((m, i) => {
+            let active = i === this._commandIdx;
+            let btn = new St.Button({
+                style_class: active ? 'nook-command-item nook-command-item-active' : 'nook-command-item',
+                can_focus: false,
+                x_expand: true,
+            });
+            let row = new St.BoxLayout({ x_expand: true });
+            let key = m.kind === 'tab' ? m.id : `/${m.id}`;
+            let desc = m.kind === 'tab' ? `Open ${m.label}` : m.label;
+            row.add_child(new St.Label({ text: key, style_class: 'nook-command-key', y_align: Clutter.ActorAlign.CENTER }));
+            row.add_child(new St.Label({ text: desc, style_class: 'nook-command-desc', x_expand: true, y_align: Clutter.ActorAlign.CENTER }));
+            btn.set_child(row);
+            btn.connect('clicked', () => {
+                this._commandIdx = i;
+                this._submitCommand();
+            });
+            list.add_child(btn);
+        });
     },
 
     _previewCommand(cmd) {
@@ -212,9 +271,15 @@ const KeyboardFeatures = {
 
     // Enter in the command entry.
     _submitCommand() {
-        let cmd = parseCommand(this._commandEntry.get_text(), this._commandTabs());
-        if (cmd.kind === 'search' && cmd.matches.length)
-            cmd = cmd.matches[0].kind === 'tab' ? { kind: 'tab', id: cmd.matches[0].id } : cmd.matches[0];
+        let cmd = null;
+        if (this._commandList?.visible && this._commandItems[this._commandIdx]) {
+            let m = this._commandItems[this._commandIdx];
+            cmd = m.kind === 'tab' ? { kind: 'tab', id: m.id } : m;
+        } else {
+            cmd = parseCommand(this._commandEntry.get_text(), this._commandTabs());
+            if (cmd.kind === 'search' && cmd.matches.length)
+                cmd = cmd.matches[0].kind === 'tab' ? { kind: 'tab', id: cmd.matches[0].id } : cmd.matches[0];
+        }
         let handled = false;
         try {
             handled = this._runCommand(cmd);
