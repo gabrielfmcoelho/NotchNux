@@ -3,6 +3,7 @@
 //   t buy milk      task            t !call bank   starred task
 //   n an idea       note            25 / 25m / 1h  focus session
 //   =2*(3+4)        calculator      wea            jump to a tab
+//   /bal, /prune    quick command   / / ?          list & search commands
 //   anything else   a task
 
 const MIN_FOCUS = 1;
@@ -79,6 +80,41 @@ export function evalMath(expr) {
     return v;
 }
 
+export const QUICK_ACTIONS = [
+    { id: 'bal', aliases: ['balanced'], action: 'power', value: 'balanced', label: 'Power mode: Balanced' },
+    { id: 'perf', aliases: ['performance'], action: 'power', value: 'performance', label: 'Power mode: Performance' },
+    { id: 'saver', aliases: ['powersaver'], action: 'power', value: 'power-saver', label: 'Power mode: Power Saver' },
+    { id: 'reinstall', aliases: ['update'], action: 'reinstall', label: 'Pull & reinstall NotchNux' },
+    { id: 'maint', aliases: ['maintenance', 'cleanup'], action: 'dev-view', value: 'maint', label: 'Open Maintenance' },
+    { id: 'prune', aliases: [], action: 'maint-run', value: 'docker-prune-containers', label: 'Prune stopped Docker containers' },
+    { id: 'tokens', aliases: ['usage', 'ai'], action: 'claude-view', value: 'tokens', label: 'Open Claude & Antigravity tokens' },
+    { id: 'ram', aliases: ['swap', 'memory'], action: 'tab', value: 'system', label: 'Open System meters' },
+    { id: 'vpn', aliases: [], action: 'vpn-toggle', label: 'Toggle VPN' },
+    { id: 'lock', aliases: [], action: 'system-action', value: 'lock-screen', label: 'Lock screen' },
+    { id: 'suspend', aliases: [], action: 'system-action', value: 'suspend', label: 'Suspend computer' },
+];
+
+function matchQuickAction(word) {
+    const w = word.toLowerCase();
+    return QUICK_ACTIONS.find(a => a.id === w || a.aliases.includes(w)) ?? null;
+}
+
+export function searchCommands(query, tabs) {
+    const q = String(query ?? '').trim().toLowerCase();
+    const out = [];
+    for (const a of QUICK_ACTIONS) {
+        if (!q || a.id.includes(q) || a.aliases.some(al => al.includes(q)) || a.label.toLowerCase().includes(q))
+            out.push({ kind: 'action', ...a });
+    }
+    for (const t of (tabs || [])) {
+        const id = String(t.id);
+        const label = String(t.label ?? id);
+        if (!q || id.toLowerCase().includes(q) || label.toLowerCase().includes(q))
+            out.push({ kind: 'tab', id, label });
+    }
+    return out;
+}
+
 function matchTab(word, tabs) {
     if (!/^[a-z]{3,}$/i.test(word)) return null;
     const w = word.toLowerCase();
@@ -97,6 +133,19 @@ export function parseCommand(text, tabs) {
         } catch (e) {
             return { kind: 'calc', error: e.message };
         }
+    }
+
+    if (raw[0] === '/' || raw[0] === '?') {
+        const q = raw.slice(1).trim();
+        if (!q)
+            return { kind: 'help', matches: searchCommands('', tabs) };
+        const exact = matchQuickAction(q);
+        if (exact)
+            return { kind: 'action', ...exact };
+        const matches = searchCommands(q, tabs);
+        if (matches.length === 1)
+            return matches[0].kind === 'tab' ? { kind: 'tab', id: matches[0].id } : matches[0];
+        return { kind: 'search', query: q, matches };
     }
 
     if (/^[tn]$/i.test(raw)) return { kind: 'empty' };
@@ -118,6 +167,10 @@ export function parseCommand(text, tabs) {
         if (minutes >= MIN_FOCUS && minutes <= MAX_FOCUS)
             return { kind: 'focus', minutes };
     }
+
+    const exact = matchQuickAction(raw);
+    if (exact)
+        return { kind: 'action', ...exact };
 
     const tab = matchTab(raw, tabs);
     if (tab) return { kind: 'tab', id: tab };

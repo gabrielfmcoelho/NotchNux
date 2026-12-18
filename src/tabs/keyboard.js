@@ -145,7 +145,7 @@ const KeyboardFeatures = {
         this._commandBar = new St.BoxLayout({
             style_class: 'nook-command-bar', ...VERTICAL, x_expand: true, visible: false });
         this._commandEntry = new St.Entry({
-            style_class: 'nook-command-entry', hint_text: 'Task, 25 (focus), =math, n note, or a tab',
+            style_class: 'nook-command-entry', hint_text: 'Task, 25 (focus), =math, /command, or a tab',
             can_focus: true, x_expand: true });
         this._commandHint = new St.Label({ style_class: 'nook-command-hint', text: '' });
         this._commandBar.add_child(this._commandEntry);
@@ -196,6 +196,15 @@ const KeyboardFeatures = {
         case 'focus': return `Start ${cmd.minutes} min focus`;
         case 'calc': return cmd.error ? cmd.error : `= ${formatCalc(cmd.value)} \u2014 Enter copies`;
         case 'tab': return `Open ${this._tabs[cmd.id]?.label ?? cmd.id}`;
+        case 'action': return cmd.label;
+        case 'help': return '/bal · /perf · /maint · /prune · /tokens · /reinstall · /vpn · /lock';
+        case 'search': {
+            if (!cmd.matches.length) return `No command matches '${cmd.query}'`;
+            let first = cmd.matches[0];
+            let head = first.kind === 'tab' ? `Open ${first.label}` : first.label;
+            let rest = cmd.matches.slice(1, 4).map(m => m.kind === 'tab' ? m.id : `/${m.id}`).join(', ');
+            return rest ? `${head}  (${rest})` : head;
+        }
         case 'note': return `Add note '${cmd.text}'`;
         default: return '';
         }
@@ -204,13 +213,17 @@ const KeyboardFeatures = {
     // Enter in the command entry.
     _submitCommand() {
         let cmd = parseCommand(this._commandEntry.get_text(), this._commandTabs());
+        if (cmd.kind === 'search' && cmd.matches.length)
+            cmd = cmd.matches[0].kind === 'tab' ? { kind: 'tab', id: cmd.matches[0].id } : cmd.matches[0];
         let handled = false;
         try {
             handled = this._runCommand(cmd);
         } catch (e) {
             logError('command failed', e);
         }
-        if (handled && cmd.kind !== 'calc' && cmd.kind !== 'tab')
+        let staysOpen = cmd.kind === 'calc' || cmd.kind === 'tab'
+            || (cmd.kind === 'action' && (cmd.action === 'dev-view' || cmd.action === 'claude-view' || cmd.action === 'tab'));
+        if (handled && !staysOpen)
             this.collapse();
     },
 
@@ -239,6 +252,35 @@ const KeyboardFeatures = {
         case 'tab':
             this._switchTab(cmd.id);
             return true;
+        case 'action':
+            switch (cmd.action) {
+            case 'power':
+                this._setPowerProfile?.(cmd.value);
+                return true;
+            case 'reinstall':
+                this._reinstallNotchNux?.();
+                return true;
+            case 'dev-view':
+                this._openDevView?.(cmd.value);
+                return true;
+            case 'maint-run':
+                this._runMaintRoutine?.(cmd.value);
+                return true;
+            case 'claude-view':
+                this._openClaudeView?.(cmd.value);
+                return true;
+            case 'tab':
+                this._switchTab(cmd.value);
+                return true;
+            case 'vpn-toggle':
+                this._toggleVpnRow?.();
+                return true;
+            case 'system-action':
+                this._systemActions?.activateAction(cmd.value);
+                return true;
+            default:
+                return false;
+            }
         case 'calc':
             if (cmd.error)
                 return false;

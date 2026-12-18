@@ -1,6 +1,6 @@
 // Run: gjs -m tests/commands-check.js  (exit 1 on the first failure)
 // Pure command-bar parser in helpers/commands.js. Read-only: never saves.
-import { parseCommand, evalMath } from '../src/helpers/commands.js';
+import { parseCommand, evalMath, searchCommands } from '../src/helpers/commands.js';
 import { TAB_DEFS } from '../src/helpers/config.js';
 import { clampFocusMinutes } from '../src/helpers/productivity.js';
 
@@ -33,5 +33,22 @@ eq([parseCommand('mus', TABS).id, parseCommand('tray', TABS).id, parseCommand('t
 ['media', 'system', 'task', 'empty', 'task', 'task', 60, 25], 'edge cases');
 eq([evalMath('-2^2'), evalMath('2^3^2'), evalMath('7%4'), evalMath(' .5 + 1.5 '), throws(() => evalMath('1/0')), throws(() => evalMath('2+a'))],
     [-4, 512, 3, 2, true, true], 'evalMath details');
+
+// ---- quick commands & search ----
+eq(parseCommand('bal', TABS).action, 'power', 'bare bal action');
+eq(parseCommand('bal', TABS).value, 'balanced', 'bare bal value');
+eq(parseCommand('/perf', TABS).value, 'performance', 'slash perf action');
+eq(parseCommand('/prune', TABS).value, 'docker-prune-containers', 'slash prune action');
+eq(parseCommand('reinstall', TABS).action, 'reinstall', 'reinstall keyword');
+eq(parseCommand('maint', TABS).value, 'maint', 'maint keyword');
+eq(parseCommand('tokens', TABS).value, 'tokens', 'tokens keyword');
+eq(parseCommand('ram', TABS).value, 'system', 'ram jumps to system');
+eq(parseCommand('vpn', TABS).action, 'vpn-toggle', 'vpn toggle');
+eq(parseCommand('/', TABS).kind, 'help', 'slash alone shows help');
+eq(parseCommand('?', TABS).kind, 'help', 'question mark alone shows help');
+ok(parseCommand('/pow', TABS).kind === 'search' && parseCommand('/pow', TABS).matches.length >= 2, 'slash search matches multiple power modes');
+eq(parseCommand('/zzzznope', TABS), { kind: 'search', query: 'zzzznope', matches: [] }, 'unmatched slash search');
+ok(searchCommands('tok', TABS).some(m => m.id === 'tokens'), 'searchCommands finds tokens');
+ok(searchCommands('cal', TABS).some(m => m.kind === 'tab' && m.id === 'calendar'), 'searchCommands finds calendar tab');
 
 print(`commands-check: ${n} checks passed`);
