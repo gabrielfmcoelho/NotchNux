@@ -57,6 +57,7 @@ import {
 } from '../helpers/claude.js';
 import { run, killAll } from '../helpers/proc.js';
 import { fmtTokens, shortModelName, parseTokenReport } from '../helpers/tokens.js';
+import { agyAlertFor, parseAgySessionsReport } from '../helpers/antigravity.js';
 import { readTextAsync } from '../helpers/productivity.js';
 import { fmt } from '../helpers/format.js';
 import { addPressFeedback } from '../helpers/motion.js';
@@ -157,6 +158,7 @@ const ClaudeFeatures = {
             cancellable: null, seq: 0, pillSig: '',
             mcp: { auth: null, check: null, running: false, error: '' },
             tokens: { data: null, loading: false, error: '', at: 0, window: 'today' },
+            agy: { sessions: new Map(), loading: false, at: 0 },
             // seq: newest load wins; key: the live folders a load covered.
             rules: { files: [], loaded: false, loading: false, seq: 0, key: null, error: '', armed: null },
             extras: { plugins: null, skills: [], overrides: [], loaded: false, loading: false, seq: 0, pseq: 0, key: null,
@@ -307,7 +309,66 @@ const ClaudeFeatures = {
                 if (this._destroyed || seq !== c.seq)
                     return;
                 this._applyClaude(found.filter(Boolean), usage, auth);
+                this._readAntigravitySessions();
             });
+    },
+
+    _readAntigravitySessions(force = false) {
+        let ag = this._claude?.agy;
+        if (!ag || ag.loading || (!force && Date.now() - ag.at < 10000))
+            return;
+        ag.loading = true;
+        let script = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent()
+            .get_child('tools').get_child('agy-sessions.py').get_path();
+        run(['python3', script], { timeoutS: 5, procs: this._claude.procs }, r => {
+            ag.loading = false;
+            if (this._destroyed)
+                return;
+            ag.at = Date.now();
+            let list = r.ok ? parseAgySessionsReport(r.out) : null;
+            if (!list)
+                return;
+            let alerts = this._config.isFeatureEnabled('claudeMonitor');
+            let next = new Map();
+            for (let s of list) {
+                let prev = ag.sessions.get(s.id);
+                next.set(s.id, s);
+                let a = agyAlertFor(prev, s);
+                if (a && alerts) {
+                    this._pushAlert({
+                        kind: 'agy', ms: 5000,
+                        icon: a.state === 'waiting' ? 'dialog-question-symbolic' : 'object-select-symbolic',
+                        color: a.state === 'waiting' ? SYS.orange : SYS.green,
+                        title: a.title, value: a.value,
+                        valueColor: a.state === 'waiting' ? SYS.orange : SYS.green,
+                        onClick: () => this._raiseAntigravityWindow(),
+                    });
+                }
+            }
+            ag.sessions = next;
+            this._syncPillClaude();
+            this._updateClaudeTab(false);
+        });
+    },
+
+    _raiseAntigravityWindow() {
+        try {
+            let actors = global.get_window_actors();
+            let win = actors.map(a => a.get_meta_window?.()).find(w => {
+                if (!w)
+                    return false;
+                let cls = String(w.get_wm_class?.() ?? '');
+                let title = String(w.get_title?.() ?? '');
+                return /antigravity/i.test(cls) || /antigravity/i.test(title);
+            });
+            if (win) {
+                if (this.isExpanded)
+                    this._collapseImmediately();
+                Main.activateWindow(win);
+            }
+        } catch (e) {
+            logError('Could not focus Antigravity window', e);
+        }
     },
 
     _applyClaude(list, usage, auth = null) {
@@ -709,8 +770,14 @@ const ClaudeFeatures = {
         if (!box)
             return;
         let c = this._claude;
-        let show = this._config.isFeatureEnabled('claudeMonitor') && c.sessions.size > 0;
-        let dots = show ? pillDots(c.sessions.values(), c.unseen) : [];
+        let agyList = [...(c.agy?.sessions?.values() ?? [])];
+        let show = this._config.isFeatureEnabled('claudeMonitor') && (c.sessions.size > 0 || agyList.length > 0);
+        let synthetic = agyList.map((s, i) => ({
+            pid: `agy-${s.id}`,
+            state: s.state === 'waiting' ? 'question' : s.state,
+            startedAt: s.since || i,
+        }));
+        let dots = show ? pillDots([...c.sessions.values(), ...synthetic], c.unseen) : [];
         let mood = companionMood(dots.map(d => d.kind));
         let fresh = dots.filter(d => d.kind === 'fresh').reduce((n, d) => n + (d.count || 1), 0);
         this._pillRabbit?.setClaude(mood, fresh, mood === 'idle' ? null : dotColor(mood));
@@ -958,22 +1025,31 @@ const ClaudeFeatures = {
 
         // ---- sessions: rebuild only when the set or a state changes ----
         let sessions = sortSessions(c.sessions.values());
-        let sig = JSON.stringify(sessions.map(s => [s.pid, s.state, s.name, s.folder]));
+        let agySessions = [...(c.agy?.sessions?.values() ?? [])];
+        let sig = JSON.stringify([
+            sessions.map(s => [s.pid, s.state, s.name, s.folder]),
+            agySessions.map(s => [s.id, s.state, s.name, s.activity, s.tokens, s.model]),
+        ]);
         if (sig !== ui.sig) {
             ui.sig = sig;
             ui.list.destroy_all_children();
             ui.ages = [];
             ui.metas = [];
-            if (sessions.length === 0) {
+            if (sessions.length === 0 && agySessions.length === 0) {
                 let empty = new St.BoxLayout({ style_class: 'nook-empty', ...VERTICAL, x_expand: true });
                 empty.add_child(new St.Icon({ icon_name: 'utilities-terminal-symbolic', icon_size: 22,
                     style_class: 'nook-dim', x_align: Clutter.ActorAlign.CENTER }));
-                empty.add_child(new St.Label({ text: 'No Claude Code sessions running',
+                empty.add_child(new St.Label({ text: 'No active Claude or Antigravity sessions',
                     style_class: 'nook-empty-title', x_align: Clutter.ActorAlign.CENTER }));
                 ui.list.add_child(empty);
             }
             for (let s of sessions)
                 ui.list.add_child(this._buildClaudeRow(s, ui));
+            if (agySessions.length) {
+                ui.list.add_child(text('ANTIGRAVITY', 'nook-card-eyebrow nn-claude-group'));
+                for (let s of agySessions)
+                    ui.list.add_child(this._buildAgyRow(s, ui));
+            }
             this._resizeClaudeTab();
         }
         let now = Date.now();
@@ -1709,6 +1785,30 @@ const ClaudeFeatures = {
                 done(r.out, r.timedOut ? `claude ${args.join(' ')} took too long`
                     : (r.ok ? null : `claude ${args.join(' ')} failed`), r.timedOut);
         });
+    },
+
+    _buildAgyRow(s, ui) {
+        let state = s.state === 'waiting' ? 'question' : s.state;
+        let line = new St.BoxLayout({ style_class: 'nn-claude-session', x_expand: true });
+        let btn = new St.Button({ style_class: 'nn-claude-row', x_expand: true, can_focus: true,
+            accessible_name: `${s.name}: ${STATE_TEXT[state]}` });
+        let row = new St.BoxLayout({ x_expand: true });
+        row.add_child(dot(stateColor(state)));
+        let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
+        col.add_child(text(s.name, 'nn-claude-name'));
+        let sub = [s.activity || s.model, s.tokens ? `${fmtTokens(s.tokens)} tok` : ''].filter(Boolean).join(' · ');
+        if (sub)
+            col.add_child(text(sub, 'nook-card-meta', { style: s.state === 'working' ? `color: ${accentHex()};` : null }));
+        row.add_child(col);
+        row.add_child(text(STATE_TEXT[state], 'nn-claude-state', { style: `color: ${stateColor(state)};` }));
+        let age = text('', 'nn-claude-age');
+        row.add_child(age);
+        ui.ages.push({ label: age, since: s.since });
+        btn.set_child(row);
+        btn.connect('clicked', () => this._raiseAntigravityWindow());
+        addPressFeedback(btn);
+        line.add_child(btn);
+        return line;
     },
 
     _buildClaudeRow(s, ui) {
