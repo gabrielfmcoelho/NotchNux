@@ -75,6 +75,10 @@ install_files() {
     cp -r "$SRC_DIR/src" "$DEST_DIR/"
     cp -r "$SRC_DIR/schemas" "$DEST_DIR/"
     glib-compile-schemas "$DEST_DIR/schemas"
+    printf '%s\n' "$SRC_DIR" > "$DEST_DIR/.source-dir"
+    if [[ -d "$SRC_DIR/.git" ]]; then
+        git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null > "$DEST_DIR/.installed-commit" || true
+    fi
 
     ok "Extension files copied"
 }
@@ -108,12 +112,42 @@ offer_cli() {
     return 0
 }
 
+NO_PROMPT=0
+DO_PULL=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --no-prompt) NO_PROMPT=1; shift ;;
+        --pull)      DO_PULL=1; shift ;;
+        -h|--help)
+            echo "Usage: $(basename "$0") [--no-prompt] [--pull]"
+            echo "  --no-prompt  Skip interactive prompts"
+            echo "  --pull       Run git pull --no-rebase before installing"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            exit 2
+            ;;
+    esac
+done
+
 # ---- go ------------------------------------------------------------------
 banner
 check_env
+if [[ "$DO_PULL" -eq 1 ]] && [[ -d "$SRC_DIR/.git" ]]; then
+    step "Pulling latest changes"
+    if [[ -n "$(git -C "$SRC_DIR" status --porcelain)" ]]; then
+        fail "Working tree has uncommitted changes; commit or stash first."
+        exit 1
+    fi
+    git -C "$SRC_DIR" pull --no-rebase
+    ok "Repository updated"
+fi
 install_files
 enable_ext
-offer_cli
+if [[ "$NO_PROMPT" -eq 0 ]]; then
+    offer_cli
+fi
 
 step "${GREEN}Done!${RESET}"
 cat <<EOF

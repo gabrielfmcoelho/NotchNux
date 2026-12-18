@@ -41,6 +41,7 @@ import { installKeyboard } from './tabs/keyboard.js';
 import { installActivities } from './tabs/activities.js';
 import { installCalendarEdit } from './tabs/calendaredit.js';
 import { logError } from './helpers/log.js';
+import { run } from './helpers/proc.js';
 import { VERTICAL, HORIZONTAL, disableUnredirect, enableUnredirect } from './helpers/compat.js';
 
 // Configuration constants
@@ -1422,6 +1423,13 @@ export const NotchNux = GObject.registerClass({
         });
         this._moreMenu.addMenuItem(settings);
 
+        let reinstall = new PopupMenu.PopupImageMenuItem('Update & Reinstall…', 'view-refresh-symbolic');
+        reinstall.connect('activate', () => {
+            this.collapse();
+            this._reinstallNotchNux();
+        });
+        this._moreMenu.addMenuItem(reinstall);
+
         if (!this._config.isFeatureEnabled('showPowerButton'))
             return;
         this._moreMenu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
@@ -1443,6 +1451,49 @@ export const NotchNux = GObject.registerClass({
         addAction('Log Out…', 'system-log-out-symbolic', 'logout');
         addAction('Restart…', 'view-refresh-symbolic', 'restart');
         addAction('Power Off…', 'system-shutdown-symbolic', 'power-off');
+    }
+
+    _reinstallNotchNux() {
+        if (this._reinstalling || this._destroyed)
+            return;
+        this._reinstalling = true;
+        let script = Gio.File.new_for_uri(import.meta.url).get_parent()
+            .get_child('tools').get_child('reinstall.sh').get_path();
+        this._pushAlert({
+            kind: 'reinstall', ms: 60000,
+            icon: 'view-refresh-symbolic', color: accentHex(),
+            title: 'NotchNux', value: 'Pulling & reinstalling…', valueColor: accentHex(),
+        });
+        run(['bash', script], { timeoutS: 60, procs: this._dev?.procs }, r => {
+            this._reinstalling = false;
+            if (this._destroyed)
+                return;
+            if (r.ok) {
+                let lines = String(r.out ?? '').split('\n').map(l => l.trim()).filter(Boolean);
+                let summary = lines[lines.length - 1] || 'Log out to reload';
+                this._pushAlert({
+                    kind: 'reinstall', ms: 7000,
+                    icon: 'object-select-symbolic', color: '#30d158',
+                    title: 'NotchNux reinstalled',
+                    value: `${summary} · Log out`,
+                    valueColor: '#30d158',
+                    onClick: () => {
+                        try {
+                            this._systemActions?.activateAction('logout');
+                        } catch (e) {
+                            logError('logout action failed', e);
+                        }
+                    },
+                });
+            } else {
+                let errLine = String(r.err || r.out || 'reinstall failed').split('\n').map(l => l.trim()).filter(Boolean)[0] || 'reinstall failed';
+                this._pushAlert({
+                    kind: 'reinstall', ms: 6000,
+                    icon: 'dialog-error-symbolic', color: '#ff453a',
+                    title: 'Reinstall failed', value: errLine.slice(0, 60), valueColor: '#ff453a',
+                });
+            }
+        });
     }
 
     _destroyMoreMenu() {
