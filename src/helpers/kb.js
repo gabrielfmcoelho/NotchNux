@@ -162,3 +162,51 @@ export function parseKbState({
         inbox,
     };
 }
+
+export function parseQmdStatusCounts(text) {
+    const raw = String(text ?? '');
+    const grab = (re) => {
+        const m = re.exec(raw);
+        return m ? parseInt(m[1], 10) : 0;
+    };
+    return {
+        total: grab(/Total:\s*(\d+)/i),
+        vectors: grab(/Vectors:\s*(\d+)/i),
+        pending: grab(/Pending:\s*(\d+)/i),
+    };
+}
+
+export function parseAskResponse(rawStdout) {
+    const raw = String(rawStdout ?? '').trim();
+    if (!raw)
+        return { answer: 'No response from kb-ask.', provider: 'error', sources: [] };
+    try {
+        const s = raw.indexOf('{');
+        const e = raw.lastIndexOf('}');
+        const obj = JSON.parse(s !== -1 && e > s ? raw.slice(s, e + 1) : raw);
+        return {
+            answer: String(obj.answer || '').trim() || 'Empty answer.',
+            provider: String(obj.provider || 'search-only'),
+            sources: Array.isArray(obj.sources) ? obj.sources.filter(x => x && x.uri).slice(0, 5) : [],
+        };
+    } catch (err) {
+        return { answer: raw.slice(0, 280), provider: 'error', sources: [] };
+    }
+}
+
+export function extractRepoNames(indexMd) {
+    const out = [];
+    let inRepos = false;
+    for (const line of String(indexMd ?? '').split('\n')) {
+        if (/^##\s+/.test(line)) {
+            inRepos = /\(`?repos\/?`?\)/i.test(line);
+            continue;
+        }
+        if (!inRepos || !line.startsWith('- [['))
+            continue;
+        const m = /^- \[\[([^\]|]+)/.exec(line);
+        if (m)
+            out.push(m[1].trim());
+    }
+    return [...new Set(out)].sort();
+}

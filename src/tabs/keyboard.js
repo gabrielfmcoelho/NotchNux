@@ -260,6 +260,12 @@ const KeyboardFeatures = {
         case 'kb-search':
             this._openKbSearch?.(cmd.query);
             return true;
+        case 'kb-ask':
+            this._askKb?.(cmd.question);
+            return true;
+        case 'kb-sync-repo':
+            this._syncKbRepo?.(cmd.repo);
+            return true;
         case 'tab': return `Open ${this._tabs[cmd.id]?.label ?? cmd.id}`;
         case 'action': return cmd.label;
         case 'help': return '/bal · /perf · /maint · /prune · /tokens · /reinstall · /vpn · /lock';
@@ -292,7 +298,7 @@ const KeyboardFeatures = {
         } catch (e) {
             logError('command failed', e);
         }
-        let staysOpen = cmd.kind === 'calc' || cmd.kind === 'tab' || cmd.kind === 'kb-search'
+        let staysOpen = cmd.kind === 'calc' || cmd.kind === 'tab' || cmd.kind === 'kb-search' || cmd.kind === 'kb-ask'
             || (cmd.kind === 'action' && (cmd.action === 'dev-view' || cmd.action === 'claude-view' || cmd.action === 'tab'));
         if (handled && !staysOpen)
             this.collapse();
@@ -326,6 +332,12 @@ const KeyboardFeatures = {
         case 'kb-search':
             this._openKbSearch?.(cmd.query);
             return true;
+        case 'kb-ask':
+            this._askKb?.(cmd.question);
+            return true;
+        case 'kb-sync-repo':
+            this._syncKbRepo?.(cmd.repo);
+            return true;
         case 'tab':
             this._switchTab(cmd.id);
             return true;
@@ -352,11 +364,23 @@ const KeyboardFeatures = {
             case 'kb-lint':
                 this._runKbLint?.();
                 return true;
+            case 'kb-embed':
+                this._embedKb?.('all');
+                return true;
+            case 'kb-consolidate':
+                this._consolidateKb?.();
+                return true;
             case 'kb-capture':
             this._kbQuickCapture?.(cmd.text);
             return true;
         case 'kb-search':
             this._openKbSearch?.(cmd.query);
+            return true;
+        case 'kb-ask':
+            this._askKb?.(cmd.question);
+            return true;
+        case 'kb-sync-repo':
+            this._syncKbRepo?.(cmd.repo);
             return true;
         case 'tab':
                 this._switchTab(cmd.value);

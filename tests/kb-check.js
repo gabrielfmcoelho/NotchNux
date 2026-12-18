@@ -3,6 +3,7 @@ import {
     KB_VAULT_NAME, obsidianOpenUri, obsidianGraphUri,
     slugifyKb, formatQuickCaptureMarkdown, parseLintCounts,
     searchKbIndex, distillerStatusLabel, parseKbState,
+    parseQmdStatusCounts, parseAskResponse, extractRepoNames,
 } from '../src/helpers/kb.js';
 
 let n = 0;
@@ -66,5 +67,14 @@ eq(st.counts, { activeTasks: 1, inbox: 1, openQuestions: 1, stale: 3 }, 'parseKb
 eq(st.qmd, { ok: true, memMb: 42 }, 'parseKbState qmd');
 eq(st.distiller.provider, 'agy', 'parseKbState distiller');
 eq(st.hasAdvancedUri, true, 'parseKbState advanced uri');
+
+eq(parseQmdStatusCounts('Total: 1226 files indexed\nVectors: 372 embedded\nPending: 1112 need embedding'),
+    { total: 1226, vectors: 372, pending: 1112 }, 'parseQmdStatusCounts');
+const askOk = parseAskResponse('{"answer":"Use kb-lint.","provider":"agy","sources":[{"title":"Workflows","collection":"kb","uri":"obsidian://open?vault=dev-kb&file=concepts/dev-kb-workflows"}]}');
+eq(askOk.provider, 'agy', 'parseAskResponse provider');
+eq(askOk.sources.length, 1, 'parseAskResponse sources');
+eq(parseAskResponse('').provider, 'error', 'parseAskResponse empty');
+eq(extractRepoNames('## Repositórios (`repos/`) (2)\n- [[gestor-v2|gestor-v2]]\n- [[Bridge|Bridge]]\n## Inbox (`inbox/`) (1)\n- [[draft]]'),
+    ['Bridge', 'gestor-v2'], 'extractRepoNames');
 
 print(`kb-check: ${n} checks passed`);

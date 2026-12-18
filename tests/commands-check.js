@@ -56,5 +56,10 @@ eq(parseCommand('graph', TABS).action, 'kb-graph', 'graph opens Obsidian Graph V
 eq(parseCommand('lint', TABS).action, 'kb-lint', 'lint runs kb-lint');
 eq(parseCommand('kb remember this pattern', TABS), { kind: 'kb-capture', text: 'remember this pattern' }, 'kb capture prefix');
 eq(parseCommand('kb? keycloak drift', TABS), { kind: 'kb-search', query: 'keycloak drift' }, 'kb search prefix');
+eq(parseCommand('?? como funciona o dev-kb?', TABS), { kind: 'kb-ask', question: 'como funciona o dev-kb?' }, '?? ask prefix');
+eq(parseCommand('ask gestor jwe', TABS), { kind: 'kb-ask', question: 'gestor jwe' }, 'ask prefix');
+eq(parseCommand('kb-sync gestor-v2', TABS), { kind: 'kb-sync-repo', repo: 'gestor-v2' }, 'kb-sync prefix');
+eq(parseCommand('kb-embed', TABS).action, 'kb-embed', 'kb-embed action');
+eq(parseCommand('kb-clean', TABS).action, 'kb-consolidate', 'kb-clean action');
 
 print(`commands-check: ${n} checks passed`);

@@ -90,6 +90,8 @@ export const QUICK_ACTIONS = [
     { id: 'tokens', aliases: ['usage', 'ai'], action: 'claude-view', value: 'tokens', label: 'Open Claude & Antigravity tokens' },
     { id: 'agy', aliases: ['antigravity', 'agents'], action: 'claude-view', value: 'sessions', label: 'Open Agents (Claude & Antigravity)' },
     { id: 'kb', aliases: ['vault', 'obsidian', 'brain'], action: 'claude-view', value: 'kb', label: 'Open Knowledge Base (dev-kb)' },
+    { id: 'kb-embed', aliases: ['embed'], action: 'kb-embed', label: 'Embed all QMD collections (kb + skills + repo-docs)' },
+    { id: 'kb-clean', aliases: ['kb-weekly', 'consolidate'], action: 'kb-consolidate', label: 'Run weekly KB consolidation & cleanup' },
     { id: 'graph', aliases: ['kb-graph'], action: 'kb-graph', label: 'Open Obsidian Graph View' },
     { id: 'lint', aliases: ['kb-lint'], action: 'kb-lint', label: 'Run Knowledge Base lint' },
     { id: 'ram', aliases: ['swap', 'memory'], action: 'tab', value: 'system', label: 'Open System meters' },
@@ -139,6 +141,10 @@ export function parseCommand(text, tabs) {
         }
     }
 
+    const kbAsk = /^(?:\?\?|ask)\s+(.+)$/i.exec(raw);
+    if (kbAsk)
+        return { kind: 'kb-ask', question: kbAsk[1].trim() };
+
     if (raw[0] === '/' || raw[0] === '?') {
         const q = raw.slice(1).trim();
         if (!q)
@@ -152,6 +158,9 @@ export function parseCommand(text, tabs) {
         return { kind: 'search', query: q, matches };
     }
 
+    const kbSync = /^kb-sync\s+(\S+)$/i.exec(raw);
+    if (kbSync)
+        return { kind: 'kb-sync-repo', repo: kbSync[1].trim() };
     const kbSearch = /^kb\?\s+(.+)$/i.exec(raw);
     if (kbSearch)
         return { kind: 'kb-search', query: kbSearch[1].trim() };

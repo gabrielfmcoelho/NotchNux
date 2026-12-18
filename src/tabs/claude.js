@@ -61,6 +61,7 @@ import { agyAlertFor, parseAgySessionsReport, parseAgyConfigReport } from '../he
 import {
     KB_VAULT_NAME, KB_QMD_URL, obsidianOpenUri, obsidianGraphUri,
     slugifyKb, formatQuickCaptureMarkdown, searchKbIndex, parseKbState,
+    parseAskResponse, extractRepoNames,
 } from '../helpers/kb.js';
 import { readTextAsync } from '../helpers/productivity.js';
 import { fmt } from '../helpers/format.js';
@@ -164,7 +165,8 @@ const ClaudeFeatures = {
             tokens: { data: null, loading: false, error: '', at: 0, window: 'today' },
             agy: { sessions: new Map(), loading: false, at: 0 },
             agyConfig: { data: null, loading: false, at: 0 },
-            kb: { sub: 'tasks', query: '', indexMd: '', state: null, loading: false, at: 0 },
+            kb: { sub: 'tasks', query: '', indexMd: '', state: null, loading: false, at: 0,
+                  vec: null, chat: [], asking: false, maintBusy: false },
             // seq: newest load wins; key: the live folders a load covered.
             rules: { files: [], loaded: false, loading: false, seq: 0, key: null, error: '', armed: null },
             extras: { plugins: null, skills: [], overrides: [], loaded: false, loading: false, seq: 0, pseq: 0, key: null,
@@ -933,25 +935,64 @@ const ClaudeFeatures = {
         let kbEntry = new St.Entry({ hint_text: 'Search dev-kb (Enter opens top match)…', can_focus: true,
             x_expand: true, style_class: 'nook-entry' });
         kbEntry.clutter_text.connect('text-changed', () => {
+            if (this._claude.kb.sub === 'ask')
+                return;
             this._claude.kb.query = kbEntry.get_text();
             if (this._claude.kb.query.trim())
                 this._claude.kb.sub = 'search';
             this._updateKbView(this._claudeUi?.kb);
         });
         kbEntry.clutter_text.connect('activate', () => {
+            if (this._claude.kb.sub === 'ask') {
+                let q = kbEntry.get_text().trim();
+                if (q) {
+                    kbEntry.set_text('');
+                    this._askKb(q);
+                }
+                return;
+            }
             let hits = searchKbIndex(this._claude.kb.indexMd, kbEntry.get_text(), 1);
             if (hits.length)
                 this._openObsidianUri(obsidianOpenUri(KB_VAULT_NAME, hits[0].stem));
         });
         kbSearchRow.add_child(kbEntry);
+        let kbClearBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Clear', can_focus: true,
+            visible: false, y_align: Clutter.ActorAlign.CENTER });
+        kbClearBtn.connect('clicked', () => {
+            this._claude.kb.chat = [];
+            this._updateKbView(this._claudeUi?.kb);
+            this._resizeClaudeTab();
+        });
+        kbSearchRow.add_child(kbClearBtn);
         kbView.add_child(kbSearchRow);
+
+        let kbMaintRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-bottom: 6px;' });
+        let kbVecLabel = text('Vec: …', 'nook-card-meta', { x_expand: true });
+        kbMaintRow.add_child(kbVecLabel);
+        let kbSyncBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Sync', can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Sync active repo docs to QMD' });
+        kbSyncBtn.connect('clicked', () => this._syncKbRepo(''));
+        kbMaintRow.add_child(kbSyncBtn);
+        let kbEmbedBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Embed', can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Embed all QMD collections (kb + skills + repo-docs)' });
+        kbEmbedBtn.connect('clicked', () => this._embedKb('all'));
+        kbMaintRow.add_child(kbEmbedBtn);
+        let kbWeeklyBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Weekly', can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Run weekly KB consolidation & cleanup' });
+        kbWeeklyBtn.connect('clicked', () => this._consolidateKb());
+        kbMaintRow.add_child(kbWeeklyBtn);
+        kbView.add_child(kbMaintRow);
 
         let kbSeg = new St.BoxLayout({ style_class: 'nook-segmented', style: 'margin-bottom: 6px;' });
         let kbSubBtns = {};
-        for (let [sid, slabel] of [['tasks', 'Tasks'], ['inbox', 'Inbox'], ['search', 'Search']]) {
+        for (let [sid, slabel] of [['tasks', 'Tasks'], ['inbox', 'Inbox'], ['search', 'Search'], ['ask', 'Ask']]) {
             let b = new St.Button({ style_class: 'nook-segment', label: slabel, can_focus: true });
             b.connect('clicked', () => {
                 this._claude.kb.sub = sid;
+                kbEntry.set_hint_text(sid === 'ask'
+                    ? 'Ask dev-kb (Enter sends to AGY / Claude)…'
+                    : 'Search dev-kb (Enter opens top match)…');
+                kbClearBtn.visible = sid === 'ask';
                 this._updateKbView(this._claudeUi?.kb);
                 this._resizeClaudeTab();
             });
@@ -1010,7 +1051,8 @@ const ClaudeFeatures = {
         this._claudeUi = { segBtns, views: { sessions: sessionsView, tokens: tokensView, kb: kbView, mcp: mcpView, rules: rulesView, plugins: pluginsView },
             editBtn, rc, five, week, resets, pendingBox, pendingSig: null, list, sig: null, ages: [],
             tokens: { winBtns: tokWinBtns, list: tokensList, sig: null },
-            kb: { qmdBtn: kbQmdBtn, distLabel: kbDistLabel, kpis: kbKpis, entry: kbEntry, subBtns: kbSubBtns, list: kbList, sig: null },
+            kb: { qmdBtn: kbQmdBtn, distLabel: kbDistLabel, kpis: kbKpis, entry: kbEntry,
+                  clearBtn: kbClearBtn, vecLabel: kbVecLabel, subBtns: kbSubBtns, list: kbList, sig: null },
             mcp: { meta, btn: checkBtn, list: mcpList, sig: null },
             rules: { modeBtns, note: modeNote, list: rulesList, sig: null },
             extras: { note: extrasNote, list: extrasList, sig: null } };
@@ -2172,6 +2214,85 @@ const ClaudeFeatures = {
             title: 'dev-kb', value: 'Running lint…', ms: 2500 });
     },
 
+    _embedKb(target = 'all') {
+        if (this._claude.kb.maintBusy)
+            return;
+        this._claude.kb.maintBusy = true;
+        this._pushAlert({ kind: 'kb-embed', icon: 'view-refresh-symbolic', color: accentHex(),
+            title: 'dev-kb', value: `Embedding ${target}…`, ms: 3000 });
+        run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'embed', target],
+            { timeout: 1800 }, () => {
+                this._claude.kb.maintBusy = false;
+                this._loadKbState(true);
+            });
+    },
+
+    _consolidateKb() {
+        if (this._claude.kb.maintBusy)
+            return;
+        this._claude.kb.maintBusy = true;
+        this._pushAlert({ kind: 'kb-consolidate', icon: 'view-refresh-symbolic', color: accentHex(),
+            title: 'dev-kb', value: 'Weekly consolidation…', ms: 3000 });
+        run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'consolidate'],
+            { timeout: 600 }, () => {
+                this._claude.kb.maintBusy = false;
+                this._loadKbState(true);
+            });
+    },
+
+    _syncKbRepo(repoArg = '') {
+        let kb = this._claude.kb;
+        let repo = String(repoArg || '').trim();
+        if (!repo) {
+            let typed = String(kb.query || '').trim();
+            let known = extractRepoNames(kb.indexMd);
+            if (typed && known.includes(typed))
+                repo = typed;
+            else if (kb.state?.tasks?.length)
+                repo = String(kb.state.tasks.find(t => t.repo && known.includes(t.repo))?.repo || '');
+        }
+        if (!repo) {
+            this._pushAlert({ kind: 'kb-sync', icon: 'dialog-information-symbolic', color: SYS.orange,
+                title: 'dev-kb', value: 'Use: kb-sync <repo>', ms: 3500 });
+            return;
+        }
+        this._pushAlert({ kind: 'kb-sync', icon: 'view-refresh-symbolic', color: accentHex(),
+            title: 'dev-kb', value: `Syncing ${repo}…`, ms: 3000 });
+        run([`${HOME_DIR}/.local/bin/kb-maintain`, 'sync-repo', repo], { timeout: 180 }, () => {
+            this._loadKbState(true);
+        });
+    },
+
+    _askKb(question) {
+        let q = String(question ?? '').trim();
+        if (!q)
+            return;
+        let kb = this._claude.kb;
+        kb.sub = 'ask';
+        kb.asking = true;
+        kb.chat = [...kb.chat.slice(-5), { q, answer: '', provider: 'thinking', sources: [] }];
+        this._openClaudeView('kb');
+        if (this._claudeUi?.kb?.entry)
+            this._claudeUi.kb.entry.set_hint_text('Ask dev-kb (Enter sends to AGY / Claude)…');
+        if (this._claudeUi?.kb?.clearBtn)
+            this._claudeUi.kb.clearBtn.visible = true;
+        this._updateKbView(this._claudeUi?.kb);
+        this._resizeClaudeTab();
+        let idx = kb.chat.length - 1;
+        run([`${HOME_DIR}/.local/bin/kb-ask`, q], { timeout: 75 }, (r) => {
+            kb.asking = false;
+            let parsed = r.ok
+                ? parseAskResponse(r.out)
+                : { answer: String(r.err || 'kb-ask failed.').slice(0, 220), provider: 'error', sources: [] };
+            if (kb.chat[idx] && kb.chat[idx].q === q)
+                kb.chat[idx] = { q, ...parsed };
+            if (this._activeTab === 'claude' && this._claudeView === 'kb') {
+                this._updateKbView(this._claudeUi?.kb);
+                this._resizeClaudeTab();
+            }
+        });
+    },
+
     _restartKbQmd() {
         run(['systemctl', '--user', 'restart', 'qmd-mcp.service'], { timeout: 15 }, () => {
             this._loadKbState(true);
@@ -2222,6 +2343,13 @@ const ClaudeFeatures = {
                 });
         });
 
+        let checkMaintain = () => new Promise((resolve) => {
+            run([`${HOME_DIR}/.local/bin/kb-maintain`, 'status'], { timeout: 15 }, (r) => {
+                if (!r.ok) { resolve(null); return; }
+                resolve(safeJson(r.out));
+            });
+        });
+
         Promise.all([
             readTextAsync(`${cache}/tasks.json`).catch(() => '{}'),
             readTextAsync(`${vault}/_index.md`).catch(() => ''),
@@ -2230,10 +2358,12 @@ const ClaudeFeatures = {
             readTextAsync(`${vault}/_dashboards/03-open-questions.md`).catch(() => ''),
             readTextAsync(`${cache}/provider-cooldown.json`).catch(() => '{}'),
             checkQmd(),
-        ]).then(([tasksRaw, indexMd, inboxFiles, staleMd, openQMd, cooldownRaw, qmd]) => {
+            checkMaintain(),
+        ]).then(([tasksRaw, indexMd, inboxFiles, staleMd, openQMd, cooldownRaw, qmd, vecStatus]) => {
             kb.loading = false;
             kb.at = Date.now();
             kb.indexMd = indexMd || '';
+            kb.vec = vecStatus || kb.vec;
             let qMatch = /·\s*(\d+)\s*aberta/i.exec(openQMd || '');
             let openQCount = qMatch ? parseInt(qMatch[1], 10) : null;
             let hasAdv = Gio.File.new_for_path(`${vault}/.obsidian/plugins/obsidian-advanced-uri/main.js`).query_exists(null);
@@ -2276,6 +2406,16 @@ const ClaudeFeatures = {
             ui.qmdBtn.set_label(st.qmd.ok ? `QMD ●${mem}` : 'QMD ○ off');
             ui.qmdBtn.set_style(`color: ${st.qmd.ok ? SYS.green : SYS.red};`);
             ui.distLabel.set_text(st.distiller.label);
+            if (ui.vecLabel) {
+                let v = kb.vec;
+                if (v && Number.isFinite(v.vectors)) {
+                    let tail = v.pending > 0 ? ` · ${v.pending} pend` : ' ✓';
+                    let wk = v.last_weekly ? ` · wk ${v.last_weekly}` : '';
+                    ui.vecLabel.set_text(`Vec: ${v.vectors}${tail}${wk}`);
+                } else {
+                    ui.vecLabel.set_text('Vec: —');
+                }
+            }
             for (let [k, lbl] of Object.entries(ui.kpis)) {
                 let v = st.counts[k] ?? 0;
                 lbl.set_text(String(v));
@@ -2287,7 +2427,9 @@ const ClaudeFeatures = {
                     lbl.set_style(null);
             }
         }
-        let sig = JSON.stringify([kb.sub, kb.query, kb.at, st?.tasks?.length, st?.inbox]);
+        if (ui.clearBtn)
+            ui.clearBtn.visible = kb.sub === 'ask' && kb.chat.length > 0;
+        let sig = JSON.stringify([kb.sub, kb.query, kb.at, kb.asking, kb.chat, kb.vec, st?.tasks?.length, st?.inbox]);
         if (sig === ui.sig)
             return;
         ui.sig = sig;
@@ -2333,6 +2475,37 @@ const ClaudeFeatures = {
                 row.add_child(openB);
                 row.add_child(delB);
                 ui.list.add_child(row);
+            }
+        } else if (kb.sub === 'ask') {
+            if (!kb.chat.length) {
+                ui.list.add_child(text('Ask a question above or type "?? <question>" in Super+/.', 'nook-card-meta'));
+                return;
+            }
+            for (let turn of [...kb.chat].reverse()) {
+                let card = new St.BoxLayout({ style_class: 'nn-cc-card', ...VERTICAL, x_expand: true,
+                    style: 'padding: 6px 8px; margin-bottom: 6px; spacing: 4px;' });
+                let qHead = new St.BoxLayout({ x_expand: true });
+                qHead.add_child(text(`Q: ${turn.q}`, 'nn-claude-name', { x_expand: true }));
+                qHead.add_child(text(turn.provider === 'thinking' ? '…' : turn.provider, 'nook-card-meta'));
+                card.add_child(qHead);
+                let ans = new St.Label({
+                    text: turn.provider === 'thinking' ? 'Searching vault & thinking…' : turn.answer,
+                    style_class: 'nook-card-meta',
+                });
+                ans.clutter_text.line_wrap = true;
+                ans.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+                card.add_child(ans);
+                if (turn.sources?.length) {
+                    let sRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 4px; margin-top: 2px;' });
+                    for (let src of turn.sources.slice(0, 3)) {
+                        let b = new St.Button({ style_class: 'nn-dev-chip', label: src.title.slice(0, 22), can_focus: true,
+                            accessible_name: `${src.collection}: ${src.title}` });
+                        b.connect('clicked', () => this._openObsidianUri(src.uri));
+                        sRow.add_child(b);
+                    }
+                    card.add_child(sRow);
+                }
+                ui.list.add_child(card);
             }
         } else {
             let hits = searchKbIndex(kb.indexMd, kb.query, 10);
