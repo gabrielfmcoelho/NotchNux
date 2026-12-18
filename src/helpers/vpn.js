@@ -67,3 +67,31 @@ export function vpnSummary(items) {
         return 'Connecting…';
     return 'Off';
 }
+
+const VPN_NAMES = { ts: 'Tailscale', forti: 'Forti' };
+
+// Detect an unexpected VPN drop (was 'up', now isn't, and wasn't turned off
+// by the user). Returns { id, name, state } or null.
+export function vpnDropAlert(prevItems, nextItems, manualOffIds = new Set()) {
+    for (let id of ['ts', 'forti']) {
+        let prev = prevItems?.[id];
+        let next = nextItems?.[id];
+        if (prev?.state === 'up' && next && next.state !== 'up' && !manualOffIds.has(id))
+            return { id, name: VPN_NAMES[id], state: next.state };
+    }
+    return null;
+}
+
+// Connected duration label: '' | '<1m' | '12m' | '2h 15m'.
+export function fmtVpnUptime(sinceMs, nowMs = Date.now()) {
+    if (!sinceMs || nowMs < sinceMs)
+        return '';
+    let mins = Math.floor((nowMs - sinceMs) / 60000);
+    if (mins < 1)
+        return '<1m';
+    if (mins < 60)
+        return `${mins}m`;
+    let h = Math.floor(mins / 60);
+    let m = mins % 60;
+    return m ? `${h}h ${m}m` : `${h}h`;
+}

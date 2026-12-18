@@ -31,6 +31,7 @@ import { logError } from '../helpers/log.js';
 import { run, killAll, findProgram } from '../helpers/proc.js';
 import {
     FORTI_UNIT, FORTI_UNIT_PATH, FORTI_CONFIG, parseTailscaleStatus, tailscaleError, fortiState, vpnSummary,
+    vpnDropAlert, fmtVpnUptime,
 } from '../helpers/vpn.js';
 import {
     discoverHwmon, pickSensors, pickFan, readText, readTemp, tempLevel, SENSOR_KINDS, FAN_LEVELS, FAN_GUARD_C,
@@ -752,6 +753,8 @@ const TrayFeatures = {
             ts: findProgram('tailscale'), fortiBin: findProgram('openfortivpn'),
             items: { ts: null, forti: null },     // last reading of each
             errors: { ts: null, forti: null },    // what the last connect/disconnect said
+            upSince: { ts: 0, forti: 0 },         // when each VPN transitioned to 'up'
+            manualOff: new Set(),                 // VPN ids the user asked to turn off
             last: null, at: 0, refreshing: false, procs: new Map(),
             pollId: 0, followId: 0, follows: 0, onChange: null,
         };
@@ -805,7 +808,7 @@ const TrayFeatures = {
     // The pill icon's 30 s check, while it's on and there's a VPN.
     _syncVpnPoll() {
         let v = this._vpn;
-        let want = this._config.isFeatureEnabled('pillVpn') && this._hasVpn();
+        let want = (this._config.isFeatureEnabled('pillVpn') || this._config.isFeatureEnabled('vpnAlerts')) && this._hasVpn();
         if (want && !v.pollId) {
             v.pollId = GLib.timeout_add_seconds(GLib.PRIORITY_LOW, VPN_POLL_S, () => {
                 this._refreshVpn(true);
@@ -832,10 +835,30 @@ const TrayFeatures = {
         v.refreshing = false;
         if (this._destroyed)
             return;
+        let prevItems = { ...v.items };
         v.items = { ts, forti };
+        let now = Date.now();
         for (let id of ['ts', 'forti']) {
-            if (v.items[id]?.state === 'up')
+            if (v.items[id]?.state === 'up') {
                 v.errors[id] = null;
+                v.upSince[id] ||= now;
+            } else {
+                v.upSince[id] = 0;
+            }
+        }
+        let drop = vpnDropAlert(prevItems, v.items, v.manualOff);
+        for (let id of ['ts', 'forti']) {
+            if (v.items[id]?.state !== 'up')
+                v.manualOff.delete(id);
+        }
+        if (drop && this._config.isFeatureEnabled('vpnAlerts')) {
+            this._pushAlert({
+                kind: 'vpn', ms: 6000,
+                icon: 'network-vpn-disconnected-symbolic', color: SYS.orange,
+                title: `${drop.name} disconnected`,
+                value: 'Click to reconnect', valueColor: SYS.orange,
+                onClick: () => this._setVpn(drop.id, true),
+            });
         }
         this._onVpnChanged();
     },
@@ -865,8 +888,12 @@ const TrayFeatures = {
     _setVpn(id, on) {
         let v = this._vpn;
         v.errors[id] = null;
-        if (on)
+        if (on) {
             v.last = id;
+            v.manualOff.delete(id);
+        } else {
+            v.manualOff.add(id);
+        }
         v.items[id] = { ...v.items[id], state: on ? 'connecting' : 'off' };
         this._onVpnChanged();
         let done = error => {
@@ -1090,10 +1117,18 @@ const TrayFeatures = {
 
         if (c.vpn) {
             let items = this._vpnItems();
-            let on = items.some(i => i.state === 'up');
-            c.vpn.update(on, on || items.some(i => VPN_BUSY.has(i.state)) ? vpnSummary(items)
-                : items.some(i => i.error) ? 'Didn’t connect'
-                    : items.some(i => i.state !== 'setup') ? 'Off' : 'Set up once', 'network-vpn-symbolic');
+            let upItems = items.filter(i => i.state === 'up');
+            let on = upItems.length > 0;
+            let text = on ? vpnSummary(items)
+                : items.some(i => VPN_BUSY.has(i.state)) ? vpnSummary(items)
+                    : items.some(i => i.error) ? 'Didn’t connect'
+                        : items.some(i => i.state !== 'setup') ? 'Off' : 'Set up once';
+            if (upItems.length === 1) {
+                let up = fmtVpnUptime(this._vpn.upSince[upItems[0].id]);
+                if (up)
+                    text = `${text} · ${up}`;
+            }
+            c.vpn.update(on, text, 'network-vpn-symbolic');
         }
 
         let silent = !this._notificationSettings().get_boolean('show-banners');

@@ -1,7 +1,7 @@
 // Self-check for src/helpers/vpn.js. Run: gjs -m tests/vpn-check.js
 // Exits non-zero on the first failure.
 
-import { parseTailscaleStatus, tailscaleError, fortiState, vpnSummary } from '../src/helpers/vpn.js';
+import { parseTailscaleStatus, tailscaleError, fortiState, vpnSummary, vpnDropAlert, fmtVpnUptime } from '../src/helpers/vpn.js';
 import { ConfigStore } from '../src/helpers/config.js';
 
 let n = 0;
@@ -55,5 +55,28 @@ eq(vpnSummary([]), 'Off', 'nothing');
 // ---- Config ----
 ok(cfg({}).isFeatureEnabled('pillVpn'), 'pillVpn defaults on');
 ok(!cfg({ features: { pillVpn: false } }).isFeatureEnabled('pillVpn'), 'pillVpn can be off');
+ok(cfg({}).isFeatureEnabled('vpnAlerts'), 'vpnAlerts defaults on');
+ok(!cfg({ features: { vpnAlerts: false } }).isFeatureEnabled('vpnAlerts'), 'vpnAlerts can be off');
+
+// ---- Drop alert ----
+eq(vpnDropAlert({ forti: { state: 'up' } }, { forti: { state: 'off' } }),
+    { id: 'forti', name: 'Forti', state: 'off' }, 'unexpected forti drop alerts');
+eq(vpnDropAlert({ forti: { state: 'up' } }, { forti: { state: 'off' } }, new Set(['forti'])),
+    null, 'manual forti disconnect does not alert');
+eq(vpnDropAlert({ ts: { state: 'up' } }, { ts: { state: 'down' } }),
+    { id: 'ts', name: 'Tailscale', state: 'down' }, 'unexpected tailscale drop alerts');
+eq(vpnDropAlert({ forti: { state: 'connecting' } }, { forti: { state: 'off' } }),
+    null, 'failed connect does not trigger drop alert');
+eq(vpnDropAlert({ forti: { state: 'up' } }, { forti: { state: 'up' } }),
+    null, 'staying up does not alert');
+
+// ---- Uptime ----
+eq(fmtVpnUptime(0, 10000), '', 'no uptime when unset');
+eq(fmtVpnUptime(10000, 5000), '', 'no uptime when clock moved backwards');
+eq(fmtVpnUptime(0, 0), '', 'zero start');
+eq(fmtVpnUptime(1000, 30000), '<1m', 'under a minute');
+eq(fmtVpnUptime(1000, 1000 + 12 * 60000), '12m', 'minutes');
+eq(fmtVpnUptime(1000, 1000 + 2 * 3600000), '2h', 'exact hours');
+eq(fmtVpnUptime(1000, 1000 + 2 * 3600000 + 15 * 60000), '2h 15m', 'hours and minutes');
 
 print(`vpn-check: ${n} checks passed`);

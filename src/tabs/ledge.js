@@ -237,6 +237,9 @@ export const LedgeFeatures = {
             if (!on && this._alerts.current?.kind === 'memory')
                 this._dismissAlert();
             break;
+        case 'vpnAlerts':
+            this._syncVpnPoll?.();
+            break;
         }
         this._invalidateTab('launcher');
     },
