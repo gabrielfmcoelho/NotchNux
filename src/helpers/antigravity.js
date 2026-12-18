@@ -141,3 +141,22 @@ export function parseAgySessionsReport(text) {
         since: Number(x.since) || 0,
     }));
 }
+
+// Safely parse JSON emitted by `src/tools/agy-config.py`.
+export function parseAgyConfigReport(text) {
+    let d;
+    try {
+        d = JSON.parse(String(text ?? ''));
+    } catch (e) {
+        return null;
+    }
+    if (!d || typeof d !== 'object')
+        return null;
+    return {
+        mcp: Array.isArray(d.mcp) ? d.mcp.filter(x => x && typeof x.name === 'string') : [],
+        plugins: Array.isArray(d.plugins) ? d.plugins.filter(x => x && typeof x.name === 'string') : [],
+        rules: Array.isArray(d.rules) ? d.rules.filter(x => x && typeof x.path === 'string') : [],
+        sharedSkills: Boolean(d.sharedSkills),
+        configDir: typeof d.configDir === 'string' ? d.configDir : '',
+    };
+}

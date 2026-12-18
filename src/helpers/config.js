@@ -39,7 +39,7 @@ export const TAB_DEFS = [
     { id: 'clipboard',     label: 'Clipboard', icon: 'edit-paste-symbolic' },
     { id: 'studio',        label: 'Studio',   icon: 'camera-web-symbolic' },
     { id: 'wallpaper',     label: 'Wallpaper', icon: 'preferences-desktop-wallpaper-symbolic' },
-    { id: 'claude',        label: 'Claude',   icon: 'utilities-terminal-symbolic' },
+    { id: 'claude',        label: 'Agents',   icon: 'utilities-terminal-symbolic' },
     { id: 'dev',           label: 'Dev',      icon: 'applications-engineering-symbolic' },
     { id: 'companion',     label: 'Pet',      icon: 'face-smile-symbolic' }
 ];
@@ -175,7 +175,7 @@ export const PILL_ZONES = [
     { id: 'stats',     label: 'Temperatures' },
     { id: 'music',     label: 'Music' },
     { id: 'clock',     label: 'Date and time' },
-    { id: 'claude',    label: 'Claude sessions' },
+    { id: 'claude',    label: 'Agent sessions' },
     { id: 'battery',   label: 'Battery',          feature: 'showBattery' },
     { id: 'alerts',    label: 'Unread alerts' },
     { id: 'privacy',   label: 'Mic, camera, VPN', feature: 'showPrivacy' },
@@ -247,7 +247,7 @@ export const FEATURE_DEFS = [
     { id: 'lyricsOnline',      label: 'Look up lyrics online', description: 'Fetch timed lyrics for the playing song from lrclib.net (sends the song’s title, artist, album and length).', default: true },
     { id: 'pillVpn',           label: 'VPN in the pill',      description: 'Show a VPN icon in the pill while Tailscale or the Forti VPN is connected. Checked every 30 seconds, only while on.', default: true },
     { id: 'vpnAlerts',         label: 'VPN disconnect alerts', description: 'Alert in the notch when Tailscale or the Forti VPN drops unexpectedly.', default: true },
-    { id: 'claudeMonitor',     label: 'Claude Code in the pill', description: 'Show your Claude Code sessions and 5-hour usage in the pill, with an alert when one finishes or needs you. Reads ~/.claude/sessions on this computer.', default: false },
+    { id: 'claudeMonitor',     label: 'Agents in the pill', description: 'Show Claude Code & Antigravity sessions and 5-hour usage in the pill, with alerts when one finishes or needs you.', default: false },
     { id: 'activityApi',       label: 'Live activities API',  description: 'Let scripts and apps show a progress bar or message in the pill over D-Bus (io.github.notchnux). Text only, at most 8 at once.', default: true },
     { id: 'topScroll',         label: 'Scroll top edge to switch workspaces', description: 'Restore top-edge scroll-to-switch-workspace when the panel is hidden — scroll anywhere along the top of the screen to move between workspaces.', default: false },
     // `group: 'google'`: shown in Preferences' Google group, not under Features.

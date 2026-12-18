@@ -57,7 +57,7 @@ import {
 } from '../helpers/claude.js';
 import { run, killAll } from '../helpers/proc.js';
 import { fmtTokens, shortModelName, parseTokenReport } from '../helpers/tokens.js';
-import { agyAlertFor, parseAgySessionsReport } from '../helpers/antigravity.js';
+import { agyAlertFor, parseAgySessionsReport, parseAgyConfigReport } from '../helpers/antigravity.js';
 import { readTextAsync } from '../helpers/productivity.js';
 import { fmt } from '../helpers/format.js';
 import { addPressFeedback } from '../helpers/motion.js';
@@ -159,6 +159,7 @@ const ClaudeFeatures = {
             mcp: { auth: null, check: null, running: false, error: '' },
             tokens: { data: null, loading: false, error: '', at: 0, window: 'today' },
             agy: { sessions: new Map(), loading: false, at: 0 },
+            agyConfig: { data: null, loading: false, at: 0 },
             // seq: newest load wins; key: the live folders a load covered.
             rules: { files: [], loaded: false, loading: false, seq: 0, key: null, error: '', armed: null },
             extras: { plugins: null, skills: [], overrides: [], loaded: false, loading: false, seq: 0, pseq: 0, key: null,
@@ -831,6 +832,9 @@ const ClaudeFeatures = {
         let top = new St.BoxLayout({ x_expand: true });
         top.add_child(seg);
         top.add_child(new St.Widget({ x_expand: true }));
+        let agyFocusBtn = iconBtn('go-jump-symbolic', 'nook-mini-btn', () => this._raiseAntigravityWindow(),
+            'Focus Antigravity window');
+        top.add_child(agyFocusBtn);
         // Opens ~/.claude plus the view's file in the editor from Preferences.
         let editBtn = new St.Button({ style_class: 'nook-mini-btn', can_focus: true, visible: false,
             y_align: Clutter.ActorAlign.CENTER });
@@ -956,6 +960,8 @@ const ClaudeFeatures = {
         this._claudeView = id;
         if (id === 'tokens')
             this._loadClaudeTokens();
+        if (id === 'mcp' || id === 'rules' || id === 'plugins')
+            this._loadAgyConfig();
         if (id === 'rules')
             this._claude.rules.loaded = false;
         if (id === 'plugins')
@@ -1043,6 +1049,8 @@ const ClaudeFeatures = {
                     style_class: 'nook-empty-title', x_align: Clutter.ActorAlign.CENTER }));
                 ui.list.add_child(empty);
             }
+            if (sessions.length && agySessions.length)
+                ui.list.add_child(text('CLAUDE CODE', 'nook-card-eyebrow nn-claude-group'));
             for (let s of sessions)
                 ui.list.add_child(this._buildClaudeRow(s, ui));
             if (agySessions.length) {
@@ -1058,6 +1066,8 @@ const ClaudeFeatures = {
         this._updateClaudeMetas(ui);
 
         this._updateClaudeMcp(ui.mcp);
+        if (view === 'mcp' || view === 'rules' || view === 'plugins')
+            this._loadAgyConfig();
         if (view === 'tokens')
             this._loadClaudeTokens();
         this._updateClaudeTokens(ui.tokens);
@@ -1174,6 +1184,25 @@ const ClaudeFeatures = {
         }
         box.add_child(card);
         this._resizeClaudeTab();
+    },
+
+    _loadAgyConfig(force = false) {
+        let cfg = this._claude?.agyConfig;
+        if (!cfg || cfg.loading || (!force && Date.now() - cfg.at < 30000))
+            return;
+        cfg.loading = true;
+        let script = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent()
+            .get_child('tools').get_child('agy-config.py').get_path();
+        run(['python3', script], { timeoutS: 8, procs: this._claude.procs }, r => {
+            cfg.loading = false;
+            if (this._destroyed)
+                return;
+            cfg.at = Date.now();
+            let parsed = r.ok ? parseAgyConfigReport(r.out) : null;
+            if (parsed)
+                cfg.data = parsed;
+            this._updateClaudeTab(false);
+        });
     },
 
     // ---- Tokens view (Claude Code + Antigravity) ----
@@ -1301,7 +1330,8 @@ const ClaudeFeatures = {
             : `New sessions start in ${mode}, set outside the notch`));
 
         let canEdit = !!editorApp(this._config.claudeEditor, lookupApp);
-        let sig = JSON.stringify([r.loaded, canEdit, r.files.map(f => [f.file, f.error, rulesOf(f.settings)])]);
+        let agyRules = this._claude.agyConfig?.data?.rules ?? [];
+        let sig = JSON.stringify([r.loaded, canEdit, r.files.map(f => [f.file, f.error, rulesOf(f.settings)]), agyRules]);
         if (sig === ui.sig)
             return;
         ui.sig = sig;
@@ -1326,6 +1356,20 @@ const ClaudeFeatures = {
                 ui.list.add_child(text(f.error, 'nook-card-meta'));
             for (let rule of rules)
                 ui.list.add_child(this._buildRuleRow(f, rule));
+        }
+        if (agyRules.length) {
+            any = true;
+            ui.list.add_child(text('ANTIGRAVITY RULES', 'nook-card-eyebrow nn-claude-group'));
+            for (let ar of agyRules) {
+                let row = new St.BoxLayout({ style_class: 'nn-claude-row nn-claude-rule', x_expand: true });
+                row.add_child(text(ar.label, 'nn-claude-rule-text', { x_expand: true }));
+                if (canEdit) {
+                    row.add_child(iconBtn('document-edit-symbolic', 'nook-mini-btn',
+                        () => this._openInEditor([GLib.path_get_dirname(ar.path), ar.path]),
+                        `Open ${ar.label} in the editor`));
+                }
+                ui.list.add_child(row);
+            }
         }
         if (!any) {
             let empty = new St.BoxLayout({ style_class: 'nook-empty', ...VERTICAL, x_expand: true });
@@ -1572,9 +1616,15 @@ const ClaudeFeatures = {
 
     _updateClaudeExtras(ui) {
         let x = this._claude.extras;
-        ui.note.set_text(x.actionError || x.error || x.note || (x.loaded ? 'Plugin changes reach open sessions after /reload-plugins'
-            : 'Reading plugins and skills…'));
-        let sig = JSON.stringify([x.loaded, x.plugins, x.skills, x.overrides, [...x.busy]]);
+        let agyCfg = this._claude.agyConfig?.data;
+        let agyPlugins = agyCfg?.plugins ?? [];
+        let baseNote = x.actionError || x.error || x.note || (x.loaded ? 'Plugin changes reach open sessions after /reload-plugins'
+            : 'Reading plugins and skills…');
+        if (agyCfg?.sharedSkills && !x.actionError && !x.error)
+            baseNote = `${baseNote} · personal skills shared with Antigravity`;
+        ui.note.set_text(baseNote);
+        let canEdit = !!editorApp(this._config.claudeEditor, lookupApp);
+        let sig = JSON.stringify([x.loaded, x.plugins, x.skills, x.overrides, [...x.busy], agyPlugins, canEdit]);
         if (sig === ui.sig)
             return;
         ui.sig = sig;
@@ -1589,6 +1639,23 @@ const ClaudeFeatures = {
                 // ponytail: user-scope only — a project plugin's folder isn't
                 // in the list output, so toggling from ~ could hit the wrong one.
                 item.setEnabled(p.scope === 'user' && !x.busy.has(p.id));
+            }
+        }
+        if (agyPlugins.length) {
+            ui.list.add_child(text('ANTIGRAVITY PLUGINS', 'nook-card-eyebrow nn-claude-group'));
+            for (let p of agyPlugins) {
+                let row = new St.BoxLayout({ style_class: 'nn-claude-row', x_expand: true });
+                row.add_child(dot(p.enabled ? SYS.green : DONE_GREY));
+                let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
+                col.add_child(text(p.name, 'nn-claude-name'));
+                row.add_child(col);
+                row.add_child(text(p.enabled ? 'Enabled' : 'Disabled', 'nn-claude-state',
+                    { style: `color: ${p.enabled ? SYS.green : DONE_GREY};` }));
+                if (canEdit && p.path) {
+                    row.add_child(iconBtn('document-edit-symbolic', 'nook-mini-btn',
+                        () => this._openInEditor([p.path]), `Open ${p.name} plugin folder`));
+                }
+                ui.list.add_child(row);
             }
         }
         if (x.skills.length) {
@@ -1678,7 +1745,9 @@ const ClaudeFeatures = {
                 : hasSession ? 'Check now tests every server'
                     : 'Open a Claude Code session to check: it uses that session’s PATH'));
 
-        let sig = JSON.stringify([sum, !!m.check]);
+        let agyMcp = this._claude.agyConfig?.data?.mcp ?? [];
+        let canEdit = !!editorApp(this._config.claudeEditor, lookupApp);
+        let sig = JSON.stringify([sum, !!m.check, agyMcp, canEdit]);
         if (sig === ui.sig)
             return;
         ui.sig = sig;
@@ -1692,7 +1761,30 @@ const ClaudeFeatures = {
         }
         if (sum.off)
             ui.list.add_child(text(`${sum.off} not configured`, 'nook-card-meta nn-claude-mcp-sum'));
-        if (!sum.problems.length && !sum.ok.length && !sum.off) {
+        if (agyMcp.length) {
+            ui.list.add_child(text('ANTIGRAVITY MCP', 'nook-card-eyebrow nn-claude-group'));
+            for (let s of agyMcp) {
+                let btn = new St.Button({ style_class: 'nn-claude-row', x_expand: true, can_focus: true,
+                    accessible_name: `${s.name}: ${s.tools} tools` });
+                let row = new St.BoxLayout({ x_expand: true });
+                row.add_child(dot(SYS.green));
+                let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
+                col.add_child(text(s.name, 'nn-claude-name'));
+                col.add_child(text(`${s.tools} tool${s.tools === 1 ? '' : 's'}`, 'nook-card-meta'));
+                row.add_child(col);
+                row.add_child(text('Connected', 'nn-claude-state', { style: `color: ${SYS.green};` }));
+                btn.set_child(row);
+                btn.connect('clicked', () => {
+                    if (canEdit && s.path)
+                        this._openInEditor([s.path]);
+                    else
+                        this._raiseAntigravityWindow();
+                });
+                addPressFeedback(btn);
+                ui.list.add_child(btn);
+            }
+        }
+        if (!sum.problems.length && !sum.ok.length && !sum.off && !agyMcp.length) {
             let empty = new St.BoxLayout({ style_class: 'nook-empty', ...VERTICAL, x_expand: true });
             empty.add_child(new St.Icon({ icon_name: 'network-server-symbolic', icon_size: 22,
                 style_class: 'nook-dim', x_align: Clutter.ActorAlign.CENTER }));

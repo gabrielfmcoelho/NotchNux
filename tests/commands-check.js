@@ -42,6 +42,7 @@ eq(parseCommand('/prune', TABS).value, 'docker-prune-containers', 'slash prune a
 eq(parseCommand('reinstall', TABS).action, 'reinstall', 'reinstall keyword');
 eq(parseCommand('maint', TABS).value, 'maint', 'maint keyword');
 eq(parseCommand('tokens', TABS).value, 'tokens', 'tokens keyword');
+eq([parseCommand('agy', TABS).action, parseCommand('agents', TABS).action], ['claude-view', 'claude-view'], 'agy and agents open Agents tab');
 eq(parseCommand('ram', TABS).value, 'system', 'ram jumps to system');
 eq(parseCommand('vpn', TABS).action, 'vpn-toggle', 'vpn toggle');
 eq(parseCommand('/', TABS).kind, 'help', 'slash alone shows help');

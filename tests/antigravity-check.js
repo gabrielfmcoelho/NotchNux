@@ -2,7 +2,7 @@
 // Tests parseAntigravitySession, agyAlertFor, parseAgySessionsReport, and agy-sessions.py smoke test.
 import GLib from 'gi://GLib';
 import {
-    parseAntigravitySession, agyAlertFor, parseAgySessionsReport, describeAgyTool,
+    parseAntigravitySession, agyAlertFor, parseAgySessionsReport, parseAgyConfigReport, describeAgyTool,
 } from '../src/helpers/antigravity.js';
 
 let n = 0;
@@ -72,6 +72,19 @@ eq(describeAgyTool('edit_file'), 'Editing a file', 'describeAgyTool');
     ok(okSpawn && status === 0, `agy-sessions.py exited cleanly (err=${new TextDecoder().decode(err)})`);
     const rows = parseAgySessionsReport(new TextDecoder().decode(out));
     ok(Array.isArray(rows), 'agy-sessions.py returned valid JSON array');
+}
+
+// ---- parseAgyConfigReport & agy-config.py smoke test ----
+{
+    eq(parseAgyConfigReport('not json'), null, 'invalid config json returns null');
+    const c = parseAgyConfigReport(JSON.stringify({ mcp: [{ name: 'm', tools: 3 }], sharedSkills: true }));
+    eq([c.mcp.length, c.plugins.length, c.rules.length, c.sharedSkills], [1, 0, 0, true], 'config defaults filled');
+
+    const [okSpawn, out, err, status] = GLib.spawn_command_line_sync('python3 src/tools/agy-config.py');
+    ok(okSpawn && status === 0, `agy-config.py exited cleanly (err=${new TextDecoder().decode(err)})`);
+    const parsed = parseAgyConfigReport(new TextDecoder().decode(out));
+    ok(parsed !== null && Array.isArray(parsed.mcp) && Array.isArray(parsed.plugins) && Array.isArray(parsed.rules),
+        'agy-config.py returned valid mcp, plugins, rules arrays');
 }
 
 print(`antigravity-check: ${n} checks passed`);

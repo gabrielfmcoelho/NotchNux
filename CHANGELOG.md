@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — Unified **Agents** tab (Claude Code + Antigravity)
+- Renamed the `Claude` tab label to **Agents** (pill zone: `Agent sessions`,
+  feature: `Agents in the pill`; internal id `claude` kept for compatibility),
+  and added `agy` / `antigravity` / `agents` quick commands.
+- Unified all 5 views for both agents via a read-only local scanner
+  (`src/tools/agy-config.py`):
+  - **Sessions**: side-by-side `CLAUDE CODE` and `ANTIGRAVITY` sections plus a
+    header button to focus the Antigravity window from any view.
+  - **Tokens**: combined, Claude Code, and Antigravity breakdowns.
+  - **MCP**: adds `ANTIGRAVITY MCP` servers with tool counts (click opens
+    schema folder or focuses Antigravity).
+  - **Rules**: adds `ANTIGRAVITY RULES` (global `CLAUDE.md`/`AGENTS.md` and
+    plugin rules) with edit buttons.
+  - **Plugins**: adds `ANTIGRAVITY PLUGINS` with enabled/disabled state and
+    notes when personal skills are shared with Antigravity.
+
 ### Fixed
 - Clamped multi-line notification peeks (3 lines + `(+N more lines)` summary
   and a 240 px height cap) and aligned the icon to the top on multi-line
