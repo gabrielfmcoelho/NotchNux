@@ -318,6 +318,7 @@ const KeyboardFeatures = {
         case 'kb-search': return `Agentic KB search: ${cmd.query}`;
         case 'kb-ask': return `Ask dev-kb: ${cmd.question}`;
         case 'kb-sync-repo': return `Sync repo docs to QMD: ${cmd.repo}`;
+        case 'kb-guide': return `Generate How-To guide: ${cmd.topic}`;
         case 'tab': return `Open ${this._tabs[cmd.id]?.label ?? cmd.id}`;
         case 'action': return cmd.label;
         case 'help': return '/bal · /perf · /maint · /prune · /tokens · /reinstall · /vpn · /lock';
@@ -398,6 +399,9 @@ const KeyboardFeatures = {
         case 'kb-sync-repo':
             this._syncKbRepo?.(cmd.repo);
             return true;
+        case 'kb-guide':
+            this._generateKbGuide?.(cmd.topic);
+            return true;
         case 'tab':
             this._switchTab(cmd.id);
             return true;
@@ -420,6 +424,9 @@ const KeyboardFeatures = {
                 return true;
             case 'kb-graph':
                 this._openKbGraph?.();
+                return true;
+            case 'kb-guides':
+                this._openKbGuides?.();
                 return true;
             case 'kb-lint':
                 this._runKbLint?.();

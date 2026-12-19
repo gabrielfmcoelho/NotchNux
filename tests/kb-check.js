@@ -2,7 +2,7 @@
 import {
     KB_VAULT_NAME, obsidianOpenUri, obsidianGraphUri,
     slugifyKb, formatQuickCaptureMarkdown, parseLintCounts,
-    searchKbIndex, distillerStatusLabel, parseKbState,
+    parseIndexCounts, searchKbIndex, distillerStatusLabel, parseKbState,
     parseQmdStatusCounts, parseAskResponse, extractRepoNames,
 } from '../src/helpers/kb.js';
 
@@ -79,5 +79,7 @@ eq(parseAskResponse('').provider, 'error', 'parseAskResponse empty');
 eq(parseAskResponse('').steps, [], 'parseAskResponse empty steps');
 eq(extractRepoNames('## Repositórios (`repos/`) (2)\n- [[gestor-v2|gestor-v2]]\n- [[Bridge|Bridge]]\n## Inbox (`inbox/`) (1)\n- [[draft]]'),
     ['Bridge', 'gestor-v2'], 'extractRepoNames');
+eq(parseIndexCounts('## Guias & How-Tos (`guides/`) (4)\n## Armadilhas Conhecidas (`pitfalls/`) (1)').guides,
+    4, 'parseIndexCounts guides');
 
 print(`kb-check: ${n} checks passed`);

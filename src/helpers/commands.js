@@ -92,6 +92,7 @@ export const QUICK_ACTIONS = [
     { id: 'kb', aliases: ['vault', 'obsidian', 'brain'], action: 'claude-view', value: 'kb', label: 'Open Knowledge Base (dev-kb)' },
     { id: 'kb-embed', aliases: ['embed'], action: 'kb-embed', label: 'Embed all QMD collections (kb + skills + repo-docs)' },
     { id: 'kb-clean', aliases: ['kb-weekly', 'consolidate'], action: 'kb-consolidate', label: 'Run weekly KB consolidation & cleanup' },
+    { id: 'guides', aliases: ['how-to', 'howto'], action: 'kb-guides', label: 'Open Guides & How-Tos catalog' },
     { id: 'graph', aliases: ['kb-graph'], action: 'kb-graph', label: 'Open Obsidian Graph View' },
     { id: 'lint', aliases: ['kb-lint'], action: 'kb-lint', label: 'Run Knowledge Base lint' },
     { id: 'ram', aliases: ['swap', 'memory'], action: 'tab', value: 'system', label: 'Open System meters' },
@@ -161,6 +162,9 @@ export function parseCommand(text, tabs) {
     const kbSync = /^kb-sync\s+(\S+)$/i.exec(raw);
     if (kbSync)
         return { kind: 'kb-sync-repo', repo: kbSync[1].trim() };
+    const kbGuide = /^guide\s+(.+)$/i.exec(raw);
+    if (kbGuide)
+        return { kind: 'kb-guide', topic: kbGuide[1].trim() };
     const kbSearch = /^kb\?\s+(.+)$/i.exec(raw);
     if (kbSearch)
         return { kind: 'kb-search', query: kbSearch[1].trim() };
@@ -249,6 +253,7 @@ export function suggestCommands(rawText, tabs = []) {
         || /^kb\?\s+/i.test(raw)
         || /^kb\s+/i.test(raw)
         || /^kb-sync\s+/i.test(raw)
+        || /^guide\s+/i.test(raw)
         || /^[tn]\s+/i.test(raw)
         || /^\d+\s*(m|min|h|hr)?$/i.test(raw);
     if (isSpecial) {
@@ -263,6 +268,8 @@ export function suggestCommands(rawText, tabs = []) {
             return [{ kind: 'preview', group: 'Knowledge Base', key: 'kb', label: `Save to inbox: ${cmd.text}`, desc: 'Quick capture markdown', cmd }];
         if (cmd.kind === 'kb-sync-repo')
             return [{ kind: 'preview', group: 'Knowledge Base', key: 'kb-sync', label: `Sync repo docs: ${cmd.repo}`, desc: 'Refresh QMD collection', cmd }];
+        if (cmd.kind === 'kb-guide')
+            return [{ kind: 'preview', group: 'Knowledge Base', key: 'guide', label: `Generate guide: ${cmd.topic}`, desc: 'Draft How-To in inbox/', cmd }];
         if (cmd.kind === 'focus')
             return [{ kind: 'preview', group: 'Focus', key: `${cmd.minutes}m`, label: `Start ${cmd.minutes} min focus`, desc: 'Timer session', cmd }];
         if (cmd.kind === 'note')

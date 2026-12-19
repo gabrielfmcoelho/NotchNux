@@ -77,6 +77,7 @@ export function parseIndexCounts(indexMd) {
         return m ? parseInt(m[1], 10) : 0;
     };
     return {
+        guides: sectionCount('guides'),
         pitfalls: sectionCount('pitfalls'),
         decisions: sectionCount('decisions'),
         patterns: sectionCount('patterns'),

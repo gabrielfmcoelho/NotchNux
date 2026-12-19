@@ -2344,6 +2344,24 @@ const ClaudeFeatures = {
         this._openObsidianUri(obsidianOpenUri(KB_VAULT_NAME, `daily/${iso}`));
     },
 
+    _openKbGuides() {
+        this._openObsidianUri(obsidianOpenUri(KB_VAULT_NAME, '_dashboards/06-guides-catalog'));
+    },
+
+    _generateKbGuide(topic) {
+        let t = String(topic ?? '').trim();
+        if (!t)
+            return;
+        this._pushAlert({ kind: 'kb-guide', icon: 'document-new-symbolic', color: accentHex(),
+            title: 'dev-kb', value: `Generating guide…`, ms: 3000 });
+        run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'generate-guide', t, '--out', 'inbox'],
+            { timeoutS: 180, procs: this._claude.procs }, (r) => {
+                if (this._destroyed) return;
+                if (r.ok)
+                    this._loadKbState(true);
+            });
+    },
+
     _openKbSearch(query) {
         let q = String(query ?? '').trim();
         this._claude.kb.query = q;

@@ -61,6 +61,8 @@ eq(parseCommand('ask gestor jwe', TABS), { kind: 'kb-ask', question: 'gestor jwe
 eq(parseCommand('kb-sync gestor-v2', TABS), { kind: 'kb-sync-repo', repo: 'gestor-v2' }, 'kb-sync prefix');
 eq(parseCommand('kb-embed', TABS).action, 'kb-embed', 'kb-embed action');
 eq(parseCommand('kb-clean', TABS).action, 'kb-consolidate', 'kb-clean action');
+eq(parseCommand('guides', TABS).action, 'kb-guides', 'guides opens catalog');
+eq(parseCommand('guide setup zram', TABS), { kind: 'kb-guide', topic: 'setup zram' }, 'guide prefix');
 
 // ---- suggestCommands (dedicated zero-prefix Command Sheet) ----
 const zero = suggestCommands('', TABS);
