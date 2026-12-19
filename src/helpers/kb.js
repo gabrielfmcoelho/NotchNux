@@ -4,6 +4,30 @@
 export const KB_VAULT_NAME = 'dev-kb';
 export const KB_QMD_URL = 'http://127.0.0.1:8181';
 
+export const KB_CHAT_STARTERS = [
+    'Como e quando o dev-kb é populado?',
+    'Quais armadilhas de Airflow e Trino existem?',
+    'Qual padrão de cache Redis usamos na SEAD?',
+];
+
+export function markdownToPango(md) {
+    let s = String(md ?? '').replace(/\r\n/g, '\n').trim();
+    if (!s)
+        return '';
+    // Escape XML entities first so Pango markup never breaks
+    s = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    // Inline `code` (preserve literal content without raw backticks)
+    s = s.replace(/`([^`\n]+)`/g, '<tt><span background="#ffffff1a" foreground="#dbe5ff"> $1 </span></tt>');
+    // **bold**
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+    // Citation badges [1], [2]
+    s = s.replace(/\[(\d{1,2})\]/g, '<span foreground="#8aa8ff"><b>[$1]</b></span>');
+    // Clean markdown bullets & excessive blank lines
+    s = s.replace(/^[ \t]*[-*]\s+/gm, '• ');
+    s = s.replace(/\n{3,}/g, '\n\n');
+    return s;
+}
+
 export function obsidianOpenUri(vault = KB_VAULT_NAME, file = '') {
     const v = encodeURIComponent(String(vault || KB_VAULT_NAME));
     const f = String(file ?? '').trim().replace(/^\/+/, '');

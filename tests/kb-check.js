@@ -8,6 +8,7 @@ import {
     normalizeTask, formatTaskBadge, taskSignature,
     formatProcessButtonLabel, filterAndSortRepos,
     parseConfigEnv, repoHubPath, parseInboxMeta, filterVisibleTasks,
+    markdownToPango, KB_CHAT_STARTERS,
 } from '../src/helpers/kb.js';
 
 let n = 0;
@@ -204,5 +205,14 @@ const fvt = filterVisibleTasks({
     't-stale': { session_id: 't-stale', status: 'active', phase: 'planning', updated_at: '2026-12-18T22:00:00Z' },
 }, Math.floor(Date.parse('2026-12-18T23:30:00Z') / 1000));
 eq(fvt.map(t => t.session_id), ['t-empty'], 'filterVisibleTasks keeps fresh empty active and drops trivial/subagent/stale');
+
+// markdownToPango & KB_CHAT_STARTERS
+ok(KB_CHAT_STARTERS.length >= 3, 'has chat starter prompts');
+const mp = markdownToPango('Use `dev-kb` com **cuidado** <tag> & veja [1].\n- item 1');
+ok(!mp.includes('`') && mp.includes('<tt>'), 'markdownToPango formats inline code without raw backticks');
+ok(mp.includes('<b>cuidado</b>'), 'markdownToPango formats bold');
+ok(mp.includes('&lt;tag&gt;') && mp.includes('&amp;'), 'markdownToPango escapes XML entities');
+ok(mp.includes('<b>[1]</b>'), 'markdownToPango highlights citations');
+ok(mp.includes('• item 1'), 'markdownToPango converts markdown bullets');
 
 print(`kb-check: ${n} checks passed`);
