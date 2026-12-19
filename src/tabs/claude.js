@@ -166,7 +166,8 @@ const ClaudeFeatures = {
             agy: { sessions: new Map(), loading: false, at: 0 },
             agyConfig: { data: null, loading: false, at: 0 },
             kb: { sub: 'tasks', query: '', indexMd: '', state: null, loading: false, at: 0,
-                  vec: null, chat: [], asking: false, searchRes: null, searching: false, maintBusy: false },
+                  vec: null, chat: [], asking: false, searchRes: null, searching: false,
+                  maintBusy: false, embedLog: '', embedTimer: 0, showEmbedLog: false },
             // seq: newest load wins; key: the live folders a load covered.
             rules: { files: [], loaded: false, loading: false, seq: 0, key: null, error: '', armed: null },
             extras: { plugins: null, skills: [], overrides: [], loaded: false, loading: false, seq: 0, pseq: 0, key: null,
@@ -187,6 +188,7 @@ const ClaudeFeatures = {
         // off then (Claude Code reads that as no decision too).
         this._closeClaudeServer();
         killAll(this._claude.procs);
+        this._stopKbEmbedPoll();
         this._disarmClaudeRule();
         this._stopClaudeMonitor();
     },
@@ -973,15 +975,56 @@ const ClaudeFeatures = {
             y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Sync active repo docs to QMD' });
         kbSyncBtn.connect('clicked', () => this._syncKbRepo(''));
         kbMaintRow.add_child(kbSyncBtn);
-        let kbEmbedBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Embed', can_focus: true,
-            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Embed all QMD collections (kb + skills + repo-docs)' });
-        kbEmbedBtn.connect('clicked', () => this._embedKb('all'));
+        let kbEmbedBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Embed All', can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Embed all QMD collections with live Notch progress pill' });
+        kbEmbedBtn.connect('clicked', () => {
+            if (this._claude.kb.maintBusy) {
+                if (this._claude.kb.showEmbedLog) {
+                    this._openKbEmbedLog();
+                } else {
+                    this._claude.kb.showEmbedLog = true;
+                    this._pollKbEmbedLog();
+                    this._updateKbView(this._claudeUi?.kb);
+                    this._resizeClaudeTab();
+                }
+                return;
+            }
+            this._embedKb('all');
+        });
         kbMaintRow.add_child(kbEmbedBtn);
+        let kbLogBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Logs', can_focus: true,
+            visible: false, y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Open live embed log in terminal' });
+        kbLogBtn.connect('clicked', () => this._openKbEmbedLog());
+        kbMaintRow.add_child(kbLogBtn);
         let kbWeeklyBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Weekly', can_focus: true,
             y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Run weekly KB consolidation & cleanup' });
         kbWeeklyBtn.connect('clicked', () => this._consolidateKb());
         kbMaintRow.add_child(kbWeeklyBtn);
         kbView.add_child(kbMaintRow);
+
+        let kbEmbedBox = new St.BoxLayout({ style_class: 'nn-cc-card', ...VERTICAL, x_expand: true,
+            visible: false, style: 'padding: 6px 8px; margin-bottom: 6px; spacing: 4px;' });
+        let kbEmbedHead = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px;' });
+        let kbEmbedTitle = text('Embed output', 'nn-claude-name', { x_expand: true });
+        kbEmbedHead.add_child(kbEmbedTitle);
+        let kbTailBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Tail', can_focus: true,
+            accessible_name: 'Tail embed-latest.log in terminal' });
+        kbTailBtn.connect('clicked', () => this._openKbEmbedLog());
+        kbEmbedHead.add_child(kbTailBtn);
+        let kbHideBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Hide', can_focus: true,
+            accessible_name: 'Hide embed output preview' });
+        kbHideBtn.connect('clicked', () => {
+            this._claude.kb.showEmbedLog = false;
+            this._updateKbView(this._claudeUi?.kb);
+            this._resizeClaudeTab();
+        });
+        kbEmbedHead.add_child(kbHideBtn);
+        kbEmbedBox.add_child(kbEmbedHead);
+        let kbEmbedLines = new St.Label({ text: '', style_class: 'nook-card-meta' });
+        kbEmbedLines.clutter_text.line_wrap = true;
+        kbEmbedLines.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        kbEmbedBox.add_child(kbEmbedLines);
+        kbView.add_child(kbEmbedBox);
 
         let kbSeg = new St.BoxLayout({ style_class: 'nook-segmented', style: 'margin-bottom: 6px;' });
         let kbSubBtns = {};
@@ -1052,7 +1095,9 @@ const ClaudeFeatures = {
             editBtn, rc, five, week, resets, pendingBox, pendingSig: null, list, sig: null, ages: [],
             tokens: { winBtns: tokWinBtns, list: tokensList, sig: null },
             kb: { qmdBtn: kbQmdBtn, distLabel: kbDistLabel, kpis: kbKpis, entry: kbEntry,
-                  clearBtn: kbClearBtn, vecLabel: kbVecLabel, subBtns: kbSubBtns, list: kbList, sig: null },
+                  clearBtn: kbClearBtn, vecLabel: kbVecLabel, embedBtn: kbEmbedBtn, logBtn: kbLogBtn,
+                  embedBox: kbEmbedBox, embedTitle: kbEmbedTitle, embedLines: kbEmbedLines,
+                  subBtns: kbSubBtns, list: kbList, sig: null },
             mcp: { meta, btn: checkBtn, list: mcpList, sig: null },
             rules: { modeBtns, note: modeNote, list: rulesList, sig: null },
             extras: { note: extrasNote, list: extrasList, sig: null } };
@@ -2249,16 +2294,68 @@ const ClaudeFeatures = {
             title: 'dev-kb', value: 'Running lint…', ms: 2500 });
     },
 
-    _embedKb(target = 'all') {
-        if (this._claude.kb.maintBusy)
+    _stopKbEmbedPoll() {
+        let kb = this._claude?.kb;
+        if (kb?.embedTimer) {
+            GLib.Source.remove(kb.embedTimer);
+            kb.embedTimer = 0;
+        }
+    },
+
+    _openKbEmbedLog() {
+        let logPath = `${HOME_DIR}/.cache/dev-kb/logs/embed-latest.log`;
+        if (!GLib.file_test(logPath, GLib.FileTest.EXISTS)) {
+            this._pushAlert({ kind: 'kb-log', icon: 'dialog-information-symbolic', color: SYS.orange,
+                title: 'dev-kb', value: 'No embed log yet', ms: 2500 });
             return;
-        this._claude.kb.maintBusy = true;
-        this._pushAlert({ kind: 'kb-embed', icon: 'view-refresh-symbolic', color: accentHex(),
-            title: 'dev-kb', value: `Embedding ${target}…`, ms: 3000 });
+        }
+        this._openTerminal(null, ['tail', '-f', '-n', '200', logPath], { hold: true });
+    },
+
+    _pollKbEmbedLog() {
+        let logPath = `${HOME_DIR}/.cache/dev-kb/logs/embed-latest.log`;
+        run(['tail', '-n', '6', logPath], { timeoutS: 5, procs: this._claude.procs }, (r) => {
+            if (this._destroyed)
+                return;
+            if (r.ok && r.out) {
+                let lines = r.out.trim().split('\n').slice(-5);
+                this._claude.kb.embedLog = lines.join('\n');
+                if (this._activeTab === 'claude' && this._claudeView === 'kb')
+                    this._updateKbView(this._claudeUi?.kb);
+            }
+        });
+    },
+
+    _startKbEmbedPoll() {
+        this._stopKbEmbedPoll();
+        this._pollKbEmbedLog();
+        this._claude.kb.embedTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => {
+            if (this._destroyed || !this._claude.kb.maintBusy) {
+                if (this._claude?.kb)
+                    this._claude.kb.embedTimer = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            this._pollKbEmbedLog();
+            return GLib.SOURCE_CONTINUE;
+        });
+    },
+
+    _embedKb(target = 'all') {
+        let kb = this._claude.kb;
+        if (kb.maintBusy)
+            return;
+        kb.maintBusy = true;
+        kb.showEmbedLog = true;
+        kb.embedLog = 'Starting kb-maintain embed…';
+        this._updateKbView(this._claudeUi?.kb);
+        this._resizeClaudeTab();
+        this._startKbEmbedPoll();
         run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'embed', target],
-            { timeoutS: 1800, procs: this._claude.procs }, () => {
+            { timeoutS: 3600, procs: this._claude.procs }, () => {
                 if (this._destroyed) return;
-                this._claude.kb.maintBusy = false;
+                kb.maintBusy = false;
+                this._stopKbEmbedPoll();
+                this._pollKbEmbedLog();
                 this._loadKbState(true);
             });
     },
@@ -2464,6 +2561,32 @@ const ClaudeFeatures = {
         }
         if (ui.clearBtn)
             ui.clearBtn.visible = kb.sub === 'ask' && kb.chat.length > 0;
+        let extRunning = Boolean(kb.vec?.embed?.running);
+        if (extRunning && !kb.maintBusy) {
+            kb.maintBusy = true;
+            kb.showEmbedLog = true;
+            this._startKbEmbedPoll();
+        }
+        if (ui.embedBtn)
+            ui.embedBtn.set_label(kb.maintBusy ? 'Embedding…' : 'Embed All');
+        if (ui.logBtn)
+            ui.logBtn.visible = Boolean(kb.maintBusy || kb.vec?.embed_log_exists || kb.embedLog);
+        if (ui.embedBox) {
+            let showBox = Boolean(kb.maintBusy || kb.showEmbedLog);
+            let wasVis = ui.embedBox.visible;
+            ui.embedBox.visible = showBox;
+            if (showBox) {
+                let emb = kb.vec?.embed;
+                let titleTxt = kb.maintBusy
+                    ? `● Embedding ${emb?.collection || 'all'}…`
+                    : (emb?.ok === false ? '✕ Last embed failed' : '✓ Last embed log');
+                ui.embedTitle?.set_text(titleTxt);
+                let body = kb.embedLog || emb?.last_line || 'Waiting for log output…';
+                ui.embedLines?.set_text(body);
+            }
+            if (showBox !== wasVis)
+                this._resizeClaudeTab();
+        }
         let sig = JSON.stringify([kb.sub, kb.query, kb.at, kb.asking, kb.searching, kb.searchRes, kb.chat, kb.vec, st?.tasks?.length, st?.inbox]);
         if (sig === ui.sig)
             return;
