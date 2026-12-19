@@ -191,7 +191,6 @@ export const LedgeFeatures = {
                 return GLib.SOURCE_REMOVE;
             });
         }
-        this._updateTuck({ instant: true });
     },
 
     _destroyLedge() {
@@ -807,6 +806,7 @@ export const LedgeFeatures = {
         if (this._tucked)
             return;
         if (instant) {
+            this._cancelIdleTuck();
             this._setTucked(true, { instant: true });
             return;
         }

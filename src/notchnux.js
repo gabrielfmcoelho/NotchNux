@@ -297,6 +297,10 @@ export const NotchNux = GObject.registerClass({
         this._refreshLive();
         this._updatePrivacyIndicators();
 
+        // Initial tuck runs here so shoulders, glass, default size, and live
+        // pill state already exist before _fadeIsland and _restGeometry run.
+        this._updateTuck({ instant: true });
+
         this._monitorsChangedId = Main.layoutManager.connect('monitors-changed', () => this.reposition());
         this.reposition();
         // Files dragged from other apps open the Shelf and can be dropped on it.
@@ -818,12 +822,11 @@ export const NotchNux = GObject.registerClass({
     reposition() {
         let monitor = Main.layoutManager.primaryMonitor;
         if (!monitor) return;
-        if (!this.isExpanded && this.get_stage()) {
+        if (!this.isExpanded) {
             let g = this._restGeometry();
             this.set_position(g.x, g.y);
         } else {
-            let width = this.isExpanded ? DASHBOARD_WIDTH : this._pillWidth();
-            this.set_position(monitor.x + Math.floor((monitor.width - width) / 2), monitor.y);
+            this.set_position(monitor.x + Math.floor((monitor.width - DASHBOARD_WIDTH) / 2), monitor.y);
         }
         // Keep the top-edge scroll strip aligned to the (possibly new) primary
         // monitor geometry.
