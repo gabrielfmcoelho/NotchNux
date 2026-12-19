@@ -175,7 +175,7 @@ const ClaudeFeatures = {
                   vec: null, insights: null, chat: [], asking: false, searchRes: null, searching: false,
                   maintBusy: false, embedLog: '', embedTimer: 0, tasksTimer: 0, showEmbedLog: false,
                   jobExpanded: false, mode: 'search', repoFilter: 'unanalyzed', batchLimit: 5,
-                  processSteps: { openwiki: true, sync: true, analyze: true, guide: true, embed: true, lint: true },
+                  processSteps: { openwiki: true, sync: true, analyze: true, extract: false, guide: true, embed: true, lint: true },
                   armedDiscard: null, armedQmd: false, armedProcessAll: false,
                   armedForceEmbed: false, armedStopJob: false, armTimer: 0 },
             // seq: newest load wins; key: the live folders a load covered.
@@ -2435,7 +2435,7 @@ const ClaudeFeatures = {
         let stepKeys = Array.isArray(customSteps)
             ? customSteps
             : Object.entries(kb.processSteps).filter(([, on]) => on).map(([k]) => k);
-        if (target === 'all' && !customSteps && (kb.processSteps.openwiki || kb.processSteps.analyze || kb.processSteps.guide) && !kb.armedProcessAll) {
+        if (target === 'all' && !customSteps && (kb.processSteps.openwiki || kb.processSteps.analyze || kb.processSteps.extract || kb.processSteps.guide) && !kb.armedProcessAll) {
             kb.armedProcessAll = true;
             this._armKbReset();
             this._updateKbView(this._claudeUi?.kb);
@@ -3202,12 +3202,12 @@ const ClaudeFeatures = {
             pCard.add_child(fRow);
 
             // Row 2: distinct compact stage toggles
-            let sRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 4px;' });
-            for (let [sk, sl] of [['openwiki', 'OpenWiki'], ['sync', 'Sync'], ['analyze', 'Analyze'], ['guide', 'Guide'], ['embed', 'Embed'], ['lint', 'Lint']]) {
+            let sRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 3px;' });
+            for (let [sk, sl] of [['openwiki', 'OpenWiki'], ['sync', 'Sync'], ['analyze', 'Analyze'], ['extract', 'Extract'], ['guide', 'Guide'], ['embed', 'Embed'], ['lint', 'Lint']]) {
                 let on = Boolean(kb.processSteps[sk]);
                 let b = new St.Button({
                     style_class: on ? 'nn-kb-stage nn-kb-stage-active' : 'nn-kb-stage',
-                    label: sl, x_expand: true, can_focus: true,
+                    label: sl, x_expand: true, can_focus: true, style: 'padding: 0 5px;',
                 });
                 b.connect('clicked', () => {
                     kb.processSteps[sk] = !kb.processSteps[sk];

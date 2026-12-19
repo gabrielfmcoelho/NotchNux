@@ -349,7 +349,7 @@ export function extractRepoNames(indexMd) {
     return [...new Set(out)].sort();
 }
 
-const VALID_PROCESS_STEPS = ['openwiki', 'sync', 'analyze', 'guide', 'embed', 'lint'];
+const VALID_PROCESS_STEPS = ['openwiki', 'sync', 'analyze', 'extract', 'guide', 'embed', 'lint'];
 
 export function buildProcessArgs(target, steps = ['sync', 'analyze', 'guide', 'embed', 'lint'], maxLlmRepos = null) {
     const cleanTarget = String(target || '').trim() || 'all';
@@ -369,7 +369,7 @@ export function buildProcessArgs(target, steps = ['sync', 'analyze', 'guide', 'e
 
 export function formatProcessButtonLabel(stepsObj = {}, batchLimit = 5, unanalyzedCount = 0, totalCount = 0) {
     const s = stepsObj && typeof stepsObj === 'object' ? stepsObj : {};
-    const usesLlm = Boolean(s.openwiki || s.analyze || s.guide);
+    const usesLlm = Boolean(s.openwiki || s.analyze || s.extract || s.guide);
     if (!usesLlm)
         return `Sync ${totalCount > 0 ? totalCount : 'All'}`;
     const lim = Number(batchLimit);

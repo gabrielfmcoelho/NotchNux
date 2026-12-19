@@ -155,14 +155,15 @@ const stV2 = parseKbState({
 eq(stV2.counts.activeTasks, 1, 'parseKbState keeps active planning task');
 eq(stV2.tasks.map(x => x.session_id), ['s-plan', 's-done'], 'parseKbState filters phantom done task');
 
-// OpenWiki canonical ordering & --max-llm-repos
-eq(buildProcessArgs('all', ['lint', 'openwiki', 'sync'], 5),
-    ['process', 'all', '--steps', 'openwiki,sync,lint', '--max-llm-repos', '5'], 'buildProcessArgs openwiki order + batch 5');
+// OpenWiki + Extract canonical ordering & --max-llm-repos
+eq(buildProcessArgs('all', ['lint', 'extract', 'openwiki', 'sync'], 5),
+    ['process', 'all', '--steps', 'openwiki,sync,extract,lint', '--max-llm-repos', '5'], 'buildProcessArgs openwiki+extract order + batch 5');
 eq(buildProcessArgs('all', ['openwiki', 'analyze'], 0),
     ['process', 'all', '--steps', 'openwiki,analyze', '--max-llm-repos', '0'], 'buildProcessArgs batch 0 = all');
 
 // Honest Process CTA labels
 eq(formatProcessButtonLabel({ openwiki: true, sync: true }, 5, 29, 35), 'Process 5', 'CTA batch 5');
+eq(formatProcessButtonLabel({ extract: true }, 5, 29, 35), 'Process 5', 'CTA extract counts as LLM');
 eq(formatProcessButtonLabel({ analyze: true }, 15, 10, 35), 'Process 10', 'CTA caps at unanalyzed');
 eq(formatProcessButtonLabel({ guide: true }, 0, 29, 35), 'Process All (29)', 'CTA batch 0 shows unanalyzed');
 eq(formatProcessButtonLabel({ sync: true, embed: true, lint: true }, 5, 29, 35), 'Sync 35', 'CTA non-LLM says Sync 35');
