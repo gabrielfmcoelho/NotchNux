@@ -6,6 +6,7 @@ import {
     parseQmdStatusCounts, parseAskResponse, extractRepoNames,
     buildProcessArgs, parseInsightsPayload, formatProviderStatus,
     normalizeTask, formatTaskBadge, taskSignature,
+    formatProcessButtonLabel, filterAndSortRepos,
 } from '../src/helpers/kb.js';
 
 let n = 0;
@@ -153,5 +154,28 @@ const stV2 = parseKbState({
 });
 eq(stV2.counts.activeTasks, 1, 'parseKbState keeps active planning task');
 eq(stV2.tasks.map(x => x.session_id), ['s-plan', 's-done'], 'parseKbState filters phantom done task');
+
+// OpenWiki canonical ordering & --max-llm-repos
+eq(buildProcessArgs('all', ['lint', 'openwiki', 'sync'], 5),
+    ['process', 'all', '--steps', 'openwiki,sync,lint', '--max-llm-repos', '5'], 'buildProcessArgs openwiki order + batch 5');
+eq(buildProcessArgs('all', ['openwiki', 'analyze'], 0),
+    ['process', 'all', '--steps', 'openwiki,analyze', '--max-llm-repos', '0'], 'buildProcessArgs batch 0 = all');
+
+// Honest Process CTA labels
+eq(formatProcessButtonLabel({ openwiki: true, sync: true }, 5, 29, 35), 'Process 5', 'CTA batch 5');
+eq(formatProcessButtonLabel({ analyze: true }, 15, 10, 35), 'Process 10', 'CTA caps at unanalyzed');
+eq(formatProcessButtonLabel({ guide: true }, 0, 29, 35), 'Process All (29)', 'CTA batch 0 shows unanalyzed');
+eq(formatProcessButtonLabel({ sync: true, embed: true, lint: true }, 5, 29, 35), 'Sync 35', 'CTA non-LLM says Sync 35');
+
+// Repo filtering & unanalyzed-first mtime sorting
+const sampleRepos = [
+    { name: 'beta', domain: 'sead', product: 'p', has_analysis: true, mtime: 300 },
+    { name: 'alpha', domain: 'inovadata', product: '', has_analysis: false, mtime: 100 },
+    { name: 'gamma', domain: 'sead', product: 'q', has_analysis: false, mtime: 250 },
+];
+eq(filterAndSortRepos(sampleRepos, 'all', '').map(r => r.name), ['gamma', 'alpha', 'beta'], 'unanalyzed-first mtime sort');
+eq(filterAndSortRepos(sampleRepos, 'unanalyzed', '').map(r => r.name), ['gamma', 'alpha'], 'filter unanalyzed');
+eq(filterAndSortRepos(sampleRepos, 'analyzed', '').map(r => r.name), ['beta'], 'filter analyzed');
+eq(filterAndSortRepos(sampleRepos, 'all', 'sead').map(r => r.name), ['gamma', 'beta'], 'filter query');
 
 print(`kb-check: ${n} checks passed`);

@@ -851,8 +851,11 @@ export const NotchNux = GObject.registerClass({
             // reported by get_preferred_height, so account for it explicitly).
             pillH = Math.ceil(natPillH) + 14;
         }
-        // Add the surface's own vertical padding (top + bottom) so nothing clips.
-        return Math.max(DASHBOARD_MIN_HEIGHT, Math.ceil(natHeight) + pillH + 40);
+        // Add the surface's own vertical padding (top + bottom) so nothing clips,
+        // and clamp to 78% of the primary monitor height so tall views never overflow.
+        let raw = Math.max(DASHBOARD_MIN_HEIGHT, Math.ceil(natHeight) + pillH + 40);
+        let monitor = Main.layoutManager.primaryMonitor;
+        return monitor ? Math.min(raw, Math.floor(monitor.height * 0.78)) : raw;
     }
 
     // Animate the widget to fit the active tab's content. Called after any

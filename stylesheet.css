@@ -2712,7 +2712,7 @@
     padding-top: 4px;
 }
 .nn-claude-scroll {
-    max-height: 300px;
+    max-height: 340px;
 }
 .nn-claude-head {
     spacing: 8px;
@@ -2822,7 +2822,7 @@
     height: 28px;
     padding: 0 10px;
     border-radius: 9px;
-    border: 1px solid rgba(255, 255, 255, 0.09);
+    border: 1px solid transparent;
     font-size: 11px;
     font-feature-settings: "tnum";
     color: rgba(255, 255, 255, 0.85);
@@ -2832,7 +2832,7 @@
 .nn-chip-subtle:hover {
     color: #ffffff;
     background-color: rgba(255, 255, 255, 0.11);
-    border-color: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.16);
 }
 .nn-chip-subtle:focus {
     border: 1px solid rgba(167, 191, 255, 0.55);
@@ -2856,10 +2856,10 @@
     height: 28px;
     padding: 0 10px;
     border-radius: 9px;
-    border: 1px solid rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 69, 58, 0.22);
     font-size: 11px;
-    color: rgba(255, 255, 255, 0.72);
-    background-color: transparent;
+    color: rgba(255, 128, 120, 0.88);
+    background-color: rgba(255, 69, 58, 0.08);
     transition: background-color 130ms ease-out, border-color 130ms ease-out, color 130ms ease-out;
 }
 .nn-btn-danger-ghost:hover,
@@ -2895,6 +2895,47 @@
     background-color: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.09);
     spacing: 6px;
+}
+/* Compact borderless pipeline stage & filter toggles (distinct from nav tabs) */
+.nn-kb-stage {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    font-size: 10.5px;
+    color: rgba(255, 255, 255, 0.58);
+    background-color: rgba(255, 255, 255, 0.04);
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+.nn-kb-stage:hover {
+    color: rgba(255, 255, 255, 0.90);
+    background-color: rgba(255, 255, 255, 0.09);
+}
+.nn-kb-stage-active {
+    color: #dbe5ff;
+    background-color: rgba(138, 168, 255, 0.20);
+    border-color: rgba(138, 168, 255, 0.36);
+}
+.nn-kb-issue-chip {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 159, 10, 0.32);
+    font-size: 10.5px;
+    font-weight: bold;
+    color: #ffb84d;
+    background-color: rgba(255, 159, 10, 0.12);
+}
+.nn-kb-issue-chip:hover {
+    background-color: rgba(255, 159, 10, 0.22);
+}
+.nn-kb-job-banner {
+    padding: 6px 8px;
+    margin-bottom: 6px;
+    border-radius: 10px;
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    spacing: 4px;
 }
 /* Token Hero Split Bar */
 .nn-tok-bar {

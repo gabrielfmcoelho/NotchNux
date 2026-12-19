@@ -349,15 +349,57 @@ export function extractRepoNames(indexMd) {
     return [...new Set(out)].sort();
 }
 
-const VALID_PROCESS_STEPS = ['sync', 'analyze', 'guide', 'embed', 'lint'];
+const VALID_PROCESS_STEPS = ['openwiki', 'sync', 'analyze', 'guide', 'embed', 'lint'];
 
-export function buildProcessArgs(target, steps = ['sync', 'analyze', 'guide', 'embed', 'lint']) {
+export function buildProcessArgs(target, steps = ['sync', 'analyze', 'guide', 'embed', 'lint'], maxLlmRepos = null) {
     const cleanTarget = String(target || '').trim() || 'all';
-    const picked = (Array.isArray(steps) ? steps : [])
-        .map(s => String(s || '').trim().toLowerCase())
-        .filter(s => VALID_PROCESS_STEPS.includes(s));
-    const finalSteps = picked.length ? [...new Set(picked)] : ['sync', 'embed', 'lint'];
-    return ['process', cleanTarget, '--steps', finalSteps.join(',')];
+    const pickedSet = new Set(
+        (Array.isArray(steps) ? steps : [])
+            .map(s => String(s || '').trim().toLowerCase())
+            .filter(s => VALID_PROCESS_STEPS.includes(s))
+    );
+    const ordered = VALID_PROCESS_STEPS.filter(s => pickedSet.has(s));
+    const finalSteps = ordered.length ? ordered : ['sync', 'embed', 'lint'];
+    const args = ['process', cleanTarget, '--steps', finalSteps.join(',')];
+    if (maxLlmRepos !== null && maxLlmRepos !== undefined && Number.isFinite(Number(maxLlmRepos)) && Number(maxLlmRepos) >= 0) {
+        args.push('--max-llm-repos', String(Math.floor(Number(maxLlmRepos))));
+    }
+    return args;
+}
+
+export function formatProcessButtonLabel(stepsObj = {}, batchLimit = 5, unanalyzedCount = 0, totalCount = 0) {
+    const s = stepsObj && typeof stepsObj === 'object' ? stepsObj : {};
+    const usesLlm = Boolean(s.openwiki || s.analyze || s.guide);
+    if (!usesLlm)
+        return `Sync ${totalCount > 0 ? totalCount : 'All'}`;
+    const lim = Number(batchLimit);
+    const pool = unanalyzedCount > 0 ? unanalyzedCount : totalCount;
+    if (lim === 0)
+        return pool > 0 ? `Process All (${pool})` : 'Process All';
+    const n = pool > 0 ? Math.min(lim, pool) : lim;
+    return `Process ${n}`;
+}
+
+export function filterAndSortRepos(repos = [], filter = 'all', query = '') {
+    const q = String(query || '').trim().toLowerCase();
+    const flt = String(filter || 'all').toLowerCase();
+    return (Array.isArray(repos) ? repos : [])
+        .filter(r => r && r.name)
+        .filter(r => {
+            if (flt === 'unanalyzed' && r.has_analysis) return false;
+            if (flt === 'analyzed' && !r.has_analysis) return false;
+            if (q && !`${r.name} ${r.domain || ''} ${r.product || ''}`.toLowerCase().includes(q)) return false;
+            return true;
+        })
+        .sort((a, b) => {
+            const ua = a.has_analysis ? 1 : 0;
+            const ub = b.has_analysis ? 1 : 0;
+            if (ua !== ub) return ua - ub;
+            const ma = Number(a.mtime || 0);
+            const mb = Number(b.mtime || 0);
+            if (ma !== mb) return mb - ma;
+            return String(a.name).localeCompare(String(b.name));
+        });
 }
 
 export function parseInsightsPayload(raw) {
