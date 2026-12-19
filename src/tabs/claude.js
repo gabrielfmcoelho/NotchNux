@@ -166,7 +166,7 @@ const ClaudeFeatures = {
             agy: { sessions: new Map(), loading: false, at: 0 },
             agyConfig: { data: null, loading: false, at: 0 },
             kb: { sub: 'tasks', query: '', indexMd: '', state: null, loading: false, at: 0,
-                  vec: null, chat: [], asking: false, maintBusy: false },
+                  vec: null, chat: [], asking: false, searchRes: null, searching: false, maintBusy: false },
             // seq: newest load wins; key: the live folders a load covered.
             rules: { files: [], loaded: false, loading: false, seq: 0, key: null, error: '', armed: null },
             extras: { plugins: null, skills: [], overrides: [], loaded: false, loading: false, seq: 0, pseq: 0, key: null,
@@ -932,8 +932,9 @@ const ClaudeFeatures = {
         kbView.add_child(kbKpiRow);
 
         let kbSearchRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-bottom: 6px;' });
-        let kbEntry = new St.Entry({ hint_text: 'Search dev-kb (Enter opens top match)…', can_focus: true,
-            x_expand: true, style_class: 'nook-entry' });
+        let kbEntry = new St.Entry({ hint_text: 'Search dev-kb (Enter = agentic search)…', can_focus: true,
+            x_expand: true, style_class: 'nook-input nook-input-compact' });
+        this._makeTypable(kbEntry);
         kbEntry.clutter_text.connect('text-changed', () => {
             if (this._claude.kb.sub === 'ask')
                 return;
@@ -943,17 +944,16 @@ const ClaudeFeatures = {
             this._updateKbView(this._claudeUi?.kb);
         });
         kbEntry.clutter_text.connect('activate', () => {
+            let q = kbEntry.get_text().trim();
             if (this._claude.kb.sub === 'ask') {
-                let q = kbEntry.get_text().trim();
                 if (q) {
                     kbEntry.set_text('');
                     this._askKb(q);
                 }
                 return;
             }
-            let hits = searchKbIndex(this._claude.kb.indexMd, kbEntry.get_text(), 1);
-            if (hits.length)
-                this._openObsidianUri(obsidianOpenUri(KB_VAULT_NAME, hits[0].stem));
+            if (q)
+                this._searchKbAgentic(q);
         });
         kbSearchRow.add_child(kbEntry);
         let kbClearBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Clear', can_focus: true,
@@ -990,8 +990,8 @@ const ClaudeFeatures = {
             b.connect('clicked', () => {
                 this._claude.kb.sub = sid;
                 kbEntry.set_hint_text(sid === 'ask'
-                    ? 'Ask dev-kb (Enter sends to AGY / Claude)…'
-                    : 'Search dev-kb (Enter opens top match)…');
+                    ? 'Ask dev-kb (Enter = Claude / AGY agent)…'
+                    : 'Search dev-kb (Enter = agentic search)…');
                 kbClearBtn.visible = sid === 'ask';
                 this._updateKbView(this._claudeUi?.kb);
                 this._resizeClaudeTab();
@@ -2177,11 +2177,42 @@ const ClaudeFeatures = {
     },
 
     _openKbSearch(query) {
-        this._claude.kb.query = String(query ?? '').trim();
+        let q = String(query ?? '').trim();
+        this._claude.kb.query = q;
         this._claude.kb.sub = 'search';
         this._openClaudeView('kb');
         if (this._claudeUi?.kb?.entry)
-            this._claudeUi.kb.entry.set_text(this._claude.kb.query);
+            this._claudeUi.kb.entry.set_text(q);
+        if (q)
+            this._searchKbAgentic(q);
+    },
+
+    _searchKbAgentic(query) {
+        let q = String(query ?? '').trim();
+        if (!q)
+            return;
+        let kb = this._claude.kb;
+        kb.sub = 'search';
+        kb.query = q;
+        kb.searching = true;
+        kb.searchRes = null;
+        this._updateKbView(this._claudeUi?.kb);
+        this._resizeClaudeTab();
+        run([`${HOME_DIR}/.local/bin/kb-ask`, '--agentic', q], { timeoutS: 90, procs: this._claude.procs }, (r) => {
+            if (this._destroyed)
+                return;
+            if (kb.query.trim() !== q)
+                return;
+            kb.searching = false;
+            let parsed = r.ok
+                ? parseAskResponse(r.out)
+                : { answer: String(r.err || 'kb-ask failed.').slice(0, 220), provider: 'error', sources: [], steps: [] };
+            kb.searchRes = { q, ...parsed };
+            if (this._activeTab === 'claude' && this._claudeView === 'kb') {
+                this._updateKbView(this._claudeUi?.kb);
+                this._resizeClaudeTab();
+            }
+        });
     },
 
     _kbQuickCapture(bodyText) {
@@ -2199,7 +2230,9 @@ const ClaudeFeatures = {
             file.get_parent()?.make_directory_with_parents(null);
             let bytes = new GLib.Bytes(new TextEncoder().encode(md));
             file.replace_contents_bytes_async(bytes, null, false, Gio.FileCreateFlags.NONE, null, () => {
-                run([`${HOME_DIR}/.local/bin/kb-reindex`], { timeout: 20 }, () => this._loadKbState(true));
+                run([`${HOME_DIR}/.local/bin/kb-reindex`], { timeoutS: 20, procs: this._claude.procs }, () => {
+                    if (!this._destroyed) this._loadKbState(true);
+                });
             });
             this._pushAlert({ kind: 'kb-cap', icon: 'document-save-symbolic', color: SYS.green,
                 title: 'dev-kb', value: 'Saved to inbox', ms: ALERT_MS });
@@ -2209,7 +2242,9 @@ const ClaudeFeatures = {
     },
 
     _runKbLint() {
-        run([`${HOME_DIR}/.local/bin/kb-lint`], { timeout: 60 }, () => this._loadKbState(true));
+        run([`${HOME_DIR}/.local/bin/kb-lint`], { timeoutS: 60, procs: this._claude.procs }, () => {
+            if (!this._destroyed) this._loadKbState(true);
+        });
         this._pushAlert({ kind: 'kb-lint', icon: 'view-refresh-symbolic', color: accentHex(),
             title: 'dev-kb', value: 'Running lint…', ms: 2500 });
     },
@@ -2221,7 +2256,8 @@ const ClaudeFeatures = {
         this._pushAlert({ kind: 'kb-embed', icon: 'view-refresh-symbolic', color: accentHex(),
             title: 'dev-kb', value: `Embedding ${target}…`, ms: 3000 });
         run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'embed', target],
-            { timeout: 1800 }, () => {
+            { timeoutS: 1800, procs: this._claude.procs }, () => {
+                if (this._destroyed) return;
                 this._claude.kb.maintBusy = false;
                 this._loadKbState(true);
             });
@@ -2234,7 +2270,8 @@ const ClaudeFeatures = {
         this._pushAlert({ kind: 'kb-consolidate', icon: 'view-refresh-symbolic', color: accentHex(),
             title: 'dev-kb', value: 'Weekly consolidation…', ms: 3000 });
         run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'consolidate'],
-            { timeout: 600 }, () => {
+            { timeoutS: 600, procs: this._claude.procs }, () => {
+                if (this._destroyed) return;
                 this._claude.kb.maintBusy = false;
                 this._loadKbState(true);
             });
@@ -2258,8 +2295,8 @@ const ClaudeFeatures = {
         }
         this._pushAlert({ kind: 'kb-sync', icon: 'view-refresh-symbolic', color: accentHex(),
             title: 'dev-kb', value: `Syncing ${repo}…`, ms: 3000 });
-        run([`${HOME_DIR}/.local/bin/kb-maintain`, 'sync-repo', repo], { timeout: 180 }, () => {
-            this._loadKbState(true);
+        run([`${HOME_DIR}/.local/bin/kb-maintain`, 'sync-repo', repo], { timeoutS: 180, procs: this._claude.procs }, () => {
+            if (!this._destroyed) this._loadKbState(true);
         });
     },
 
@@ -2270,20 +2307,22 @@ const ClaudeFeatures = {
         let kb = this._claude.kb;
         kb.sub = 'ask';
         kb.asking = true;
-        kb.chat = [...kb.chat.slice(-5), { q, answer: '', provider: 'thinking', sources: [] }];
+        kb.chat = [...kb.chat.slice(-5), { q, answer: '', provider: 'thinking', sources: [], steps: [] }];
         this._openClaudeView('kb');
         if (this._claudeUi?.kb?.entry)
-            this._claudeUi.kb.entry.set_hint_text('Ask dev-kb (Enter sends to AGY / Claude)…');
+            this._claudeUi.kb.entry.set_hint_text('Ask dev-kb (Enter = Claude / AGY agent)…');
         if (this._claudeUi?.kb?.clearBtn)
             this._claudeUi.kb.clearBtn.visible = true;
         this._updateKbView(this._claudeUi?.kb);
         this._resizeClaudeTab();
         let idx = kb.chat.length - 1;
-        run([`${HOME_DIR}/.local/bin/kb-ask`, q], { timeout: 75 }, (r) => {
+        run([`${HOME_DIR}/.local/bin/kb-ask`, '--agentic', q], { timeoutS: 90, procs: this._claude.procs }, (r) => {
+            if (this._destroyed)
+                return;
             kb.asking = false;
             let parsed = r.ok
                 ? parseAskResponse(r.out)
-                : { answer: String(r.err || 'kb-ask failed.').slice(0, 220), provider: 'error', sources: [] };
+                : { answer: String(r.err || 'kb-ask failed.').slice(0, 220), provider: 'error', sources: [], steps: [] };
             if (kb.chat[idx] && kb.chat[idx].q === q)
                 kb.chat[idx] = { q, ...parsed };
             if (this._activeTab === 'claude' && this._claudeView === 'kb') {
@@ -2294,8 +2333,8 @@ const ClaudeFeatures = {
     },
 
     _restartKbQmd() {
-        run(['systemctl', '--user', 'restart', 'qmd-mcp.service'], { timeout: 15 }, () => {
-            this._loadKbState(true);
+        run(['systemctl', '--user', 'restart', 'qmd-mcp.service'], { timeoutS: 15, procs: this._claude.procs }, () => {
+            if (!this._destroyed) this._loadKbState(true);
         });
     },
 
@@ -2304,7 +2343,9 @@ const ClaudeFeatures = {
         let f = Gio.File.new_for_path(`${vault}/inbox/${fileName}`);
         try {
             f.delete(null);
-            run([`${HOME_DIR}/.local/bin/kb-reindex`], { timeout: 20 }, () => this._loadKbState(true));
+            run([`${HOME_DIR}/.local/bin/kb-reindex`], { timeoutS: 20, procs: this._claude.procs }, () => {
+                if (!this._destroyed) this._loadKbState(true);
+            });
         } catch (e) {
             logError('KB discard failed', e);
         }
@@ -2319,24 +2360,14 @@ const ClaudeFeatures = {
         let safeJson = (s) => { try { return JSON.parse(s || '{}'); } catch (e) { return {}; } };
 
         let listDir = (dirPath) => new Promise((resolve) => {
-            try {
-                let d = Gio.File.new_for_path(dirPath);
-                if (!d.query_exists(null)) { resolve([]); return; }
-                let en = d.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-                let out = [];
-                let info;
-                while ((info = en.next_file(null)) !== null)
-                    out.push(info.get_name());
-                en.close(null);
-                resolve(out);
-            } catch (e) {
-                resolve([]);
-            }
+            run(['ls', '-1', dirPath], { timeoutS: 10, procs: this._claude.procs }, (r) => {
+                resolve(r.ok && r.out ? r.out.split('\n').filter(Boolean) : []);
+            });
         });
 
         let checkQmd = () => new Promise((resolve) => {
             run(['sh', '-c', `curl -fsS -m 1 ${KB_QMD_URL}/health >/dev/null && systemctl --user show qmd-mcp.service -p MemoryCurrent --value`],
-                { timeout: 5 }, (r) => {
+                { timeoutS: 5, procs: this._claude.procs }, (r) => {
                     if (!r.ok) { resolve({ ok: false, mem: 0 }); return; }
                     let n = parseInt(String(r.out || '').trim(), 10);
                     resolve({ ok: true, mem: Number.isFinite(n) ? n : 0 });
@@ -2344,29 +2375,33 @@ const ClaudeFeatures = {
         });
 
         let checkMaintain = () => new Promise((resolve) => {
-            run([`${HOME_DIR}/.local/bin/kb-maintain`, 'status'], { timeout: 15 }, (r) => {
+            run([`${HOME_DIR}/.local/bin/kb-maintain`, 'status'], { timeoutS: 15, procs: this._claude.procs }, (r) => {
                 if (!r.ok) { resolve(null); return; }
                 resolve(safeJson(r.out));
             });
         });
 
+        let canc = this._claude.cancellable;
         Promise.all([
-            readTextAsync(`${cache}/tasks.json`).catch(() => '{}'),
-            readTextAsync(`${vault}/_index.md`).catch(() => ''),
+            read(`${cache}/tasks.json`, canc),
+            read(`${vault}/_index.md`, canc),
             listDir(`${vault}/inbox`),
-            readTextAsync(`${vault}/_dashboards/05-stale-notes.md`).catch(() => ''),
-            readTextAsync(`${vault}/_dashboards/03-open-questions.md`).catch(() => ''),
-            readTextAsync(`${cache}/provider-cooldown.json`).catch(() => '{}'),
+            read(`${vault}/_dashboards/05-stale-notes.md`, canc),
+            read(`${vault}/_dashboards/03-open-questions.md`, canc),
+            read(`${cache}/provider-cooldown.json`, canc),
+            read(`${vault}/.obsidian/plugins/obsidian-advanced-uri/manifest.json`, canc),
             checkQmd(),
             checkMaintain(),
-        ]).then(([tasksRaw, indexMd, inboxFiles, staleMd, openQMd, cooldownRaw, qmd, vecStatus]) => {
+        ]).then(([tasksRaw, indexMd, inboxFiles, staleMd, openQMd, cooldownRaw, advManifest, qmd, vecStatus]) => {
+            if (this._destroyed)
+                return;
             kb.loading = false;
             kb.at = Date.now();
             kb.indexMd = indexMd || '';
             kb.vec = vecStatus || kb.vec;
             let qMatch = /·\s*(\d+)\s*aberta/i.exec(openQMd || '');
             let openQCount = qMatch ? parseInt(qMatch[1], 10) : null;
-            let hasAdv = Gio.File.new_for_path(`${vault}/.obsidian/plugins/obsidian-advanced-uri/main.js`).query_exists(null);
+            let hasAdv = Boolean(advManifest);
             // Parse stale count cleanly from _dashboards/05-stale-notes.md
             let staleMatch = /·\s*(\d+)\s*encontrada/i.exec(staleMd || '');
             let fakeLint = staleMatch ? `desatualizadas (stale):** ${staleMatch[1]}` : '';
@@ -2429,7 +2464,7 @@ const ClaudeFeatures = {
         }
         if (ui.clearBtn)
             ui.clearBtn.visible = kb.sub === 'ask' && kb.chat.length > 0;
-        let sig = JSON.stringify([kb.sub, kb.query, kb.at, kb.asking, kb.chat, kb.vec, st?.tasks?.length, st?.inbox]);
+        let sig = JSON.stringify([kb.sub, kb.query, kb.at, kb.asking, kb.searching, kb.searchRes, kb.chat, kb.vec, st?.tasks?.length, st?.inbox]);
         if (sig === ui.sig)
             return;
         ui.sig = sig;
@@ -2495,11 +2530,16 @@ const ClaudeFeatures = {
                 ans.clutter_text.line_wrap = true;
                 ans.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
                 card.add_child(ans);
+                if (turn.steps?.length) {
+                    let stTxt = text(`Trace: ${turn.steps.slice(0, 3).join(' → ')}`, 'nook-card-meta');
+                    stTxt.opacity = 180;
+                    card.add_child(stTxt);
+                }
                 if (turn.sources?.length) {
                     let sRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 4px; margin-top: 2px;' });
                     for (let src of turn.sources.slice(0, 3)) {
                         let b = new St.Button({ style_class: 'nn-dev-chip', label: src.title.slice(0, 22), can_focus: true,
-                            accessible_name: `${src.collection}: ${src.title}` });
+                            accessible_name: `${src.collection}: ${src.title}${src.reason ? ` — ${src.reason}` : ''}` });
                         b.connect('clicked', () => this._openObsidianUri(src.uri));
                         sRow.add_child(b);
                     }
@@ -2508,11 +2548,52 @@ const ClaudeFeatures = {
                 ui.list.add_child(card);
             }
         } else {
+            let trimmed = String(kb.query || '').trim();
+            if (kb.searching) {
+                ui.list.add_child(text('Agentic search running (Claude / AGY + QMD)…', 'nook-card-meta'));
+            } else if (kb.searchRes && kb.searchRes.q === trimmed) {
+                let res = kb.searchRes;
+                let card = new St.BoxLayout({ style_class: 'nn-cc-card', ...VERTICAL, x_expand: true,
+                    style: 'padding: 6px 8px; margin-bottom: 6px; spacing: 4px;' });
+                let head = new St.BoxLayout({ x_expand: true });
+                head.add_child(text('Agentic summary', 'nn-claude-name', { x_expand: true }));
+                head.add_child(text(res.provider || 'agentic', 'nook-card-meta'));
+                card.add_child(head);
+                let ans = new St.Label({ text: res.answer, style_class: 'nook-card-meta' });
+                ans.clutter_text.line_wrap = true;
+                ans.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+                card.add_child(ans);
+                if (res.steps?.length) {
+                    let stTxt = text(`Steps (${res.steps.length}): ${res.steps.slice(0, 3).join(' → ')}`, 'nook-card-meta');
+                    stTxt.opacity = 180;
+                    card.add_child(stTxt);
+                }
+                for (let src of (res.sources || []).slice(0, 5)) {
+                    let sBtn = new St.Button({ style_class: 'nn-claude-row', x_expand: true, can_focus: true,
+                        style: 'padding: 4px 6px; margin-top: 2px;' });
+                    let sBox = new St.BoxLayout({ ...VERTICAL, x_expand: true });
+                    let sHead = new St.BoxLayout({ x_expand: true });
+                    sHead.add_child(text(src.title, 'nn-claude-name', { x_expand: true }));
+                    sHead.add_child(text(src.collection || 'kb', 'nook-card-meta'));
+                    sBox.add_child(sHead);
+                    if (src.reason)
+                        sBox.add_child(text(src.reason, 'nook-card-meta'));
+                    sBtn.set_child(sBox);
+                    sBtn.connect('clicked', () => this._openObsidianUri(src.uri));
+                    card.add_child(sBtn);
+                }
+                ui.list.add_child(card);
+            } else if (trimmed) {
+                ui.list.add_child(text('Press Enter for agentic search across dev-kb, skills & repo-docs', 'nook-card-meta'));
+            }
             let hits = searchKbIndex(kb.indexMd, kb.query, 10);
             if (!hits.length) {
-                ui.list.add_child(text('No matching notes.', 'nook-card-meta'));
+                if (!kb.searching && !(kb.searchRes && kb.searchRes.q === trimmed))
+                    ui.list.add_child(text('No matching index notes — press Enter for agentic search.', 'nook-card-meta'));
                 return;
             }
+            if (kb.searchRes && kb.searchRes.q === trimmed)
+                ui.list.add_child(text('Index matches', 'nook-card-eyebrow'));
             for (let h of hits) {
                 let row = new St.Button({ style_class: 'nn-cc-card', x_expand: true, can_focus: true,
                     style: 'padding: 6px 8px; margin-bottom: 4px;' });

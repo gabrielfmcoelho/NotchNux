@@ -179,7 +179,7 @@ export function parseQmdStatusCounts(text) {
 export function parseAskResponse(rawStdout) {
     const raw = String(rawStdout ?? '').trim();
     if (!raw)
-        return { answer: 'No response from kb-ask.', provider: 'error', sources: [] };
+        return { answer: 'No response from kb-ask.', provider: 'error', sources: [], steps: [] };
     try {
         const s = raw.indexOf('{');
         const e = raw.lastIndexOf('}');
@@ -187,10 +187,18 @@ export function parseAskResponse(rawStdout) {
         return {
             answer: String(obj.answer || '').trim() || 'Empty answer.',
             provider: String(obj.provider || 'search-only'),
-            sources: Array.isArray(obj.sources) ? obj.sources.filter(x => x && x.uri).slice(0, 5) : [],
+            sources: Array.isArray(obj.sources)
+                ? obj.sources.filter(x => x && x.uri).slice(0, 5).map(x => ({
+                    title: String(x.title || ''),
+                    collection: String(x.collection || 'kb'),
+                    uri: String(x.uri),
+                    reason: String(x.reason || ''),
+                }))
+                : [],
+            steps: Array.isArray(obj.steps) ? obj.steps.map(String).filter(Boolean).slice(0, 6) : [],
         };
     } catch (err) {
-        return { answer: raw.slice(0, 280), provider: 'error', sources: [] };
+        return { answer: raw.slice(0, 280), provider: 'error', sources: [], steps: [] };
     }
 }
 

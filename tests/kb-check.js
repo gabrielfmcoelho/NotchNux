@@ -70,10 +70,13 @@ eq(st.hasAdvancedUri, true, 'parseKbState advanced uri');
 
 eq(parseQmdStatusCounts('Total: 1226 files indexed\nVectors: 372 embedded\nPending: 1112 need embedding'),
     { total: 1226, vectors: 372, pending: 1112 }, 'parseQmdStatusCounts');
-const askOk = parseAskResponse('{"answer":"Use kb-lint.","provider":"agy","sources":[{"title":"Workflows","collection":"kb","uri":"obsidian://open?vault=dev-kb&file=concepts/dev-kb-workflows"}]}');
-eq(askOk.provider, 'agy', 'parseAskResponse provider');
+const askOk = parseAskResponse('{"answer":"Use kb-lint.","provider":"agy-agentic","sources":[{"title":"Workflows","collection":"kb","uri":"obsidian://open?vault=dev-kb&file=concepts/dev-kb-workflows","reason":"Documents kb-lint"}],"steps":["Read concepts/dev-kb-workflows.md"]}');
+eq(askOk.provider, 'agy-agentic', 'parseAskResponse provider');
 eq(askOk.sources.length, 1, 'parseAskResponse sources');
+eq(askOk.sources[0].reason, 'Documents kb-lint', 'parseAskResponse source reason');
+eq(askOk.steps, ['Read concepts/dev-kb-workflows.md'], 'parseAskResponse steps');
 eq(parseAskResponse('').provider, 'error', 'parseAskResponse empty');
+eq(parseAskResponse('').steps, [], 'parseAskResponse empty steps');
 eq(extractRepoNames('## Repositórios (`repos/`) (2)\n- [[gestor-v2|gestor-v2]]\n- [[Bridge|Bridge]]\n## Inbox (`inbox/`) (1)\n- [[draft]]'),
     ['Bridge', 'gestor-v2'], 'extractRepoNames');
 

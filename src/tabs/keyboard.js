@@ -254,18 +254,10 @@ const KeyboardFeatures = {
         case 'task': return `Add task '${cmd.text}'${cmd.starred ? ' \u2605' : ''}`;
         case 'focus': return `Start ${cmd.minutes} min focus`;
         case 'calc': return cmd.error ? cmd.error : `= ${formatCalc(cmd.value)} \u2014 Enter copies`;
-        case 'kb-capture':
-            this._kbQuickCapture?.(cmd.text);
-            return true;
-        case 'kb-search':
-            this._openKbSearch?.(cmd.query);
-            return true;
-        case 'kb-ask':
-            this._askKb?.(cmd.question);
-            return true;
-        case 'kb-sync-repo':
-            this._syncKbRepo?.(cmd.repo);
-            return true;
+        case 'kb-capture': return `Save to dev-kb inbox: ${cmd.text}`;
+        case 'kb-search': return `Agentic KB search: ${cmd.query}`;
+        case 'kb-ask': return `Ask dev-kb: ${cmd.question}`;
+        case 'kb-sync-repo': return `Sync repo docs to QMD: ${cmd.repo}`;
         case 'tab': return `Open ${this._tabs[cmd.id]?.label ?? cmd.id}`;
         case 'action': return cmd.label;
         case 'help': return '/bal · /perf · /maint · /prune · /tokens · /reinstall · /vpn · /lock';
@@ -370,19 +362,7 @@ const KeyboardFeatures = {
             case 'kb-consolidate':
                 this._consolidateKb?.();
                 return true;
-            case 'kb-capture':
-            this._kbQuickCapture?.(cmd.text);
-            return true;
-        case 'kb-search':
-            this._openKbSearch?.(cmd.query);
-            return true;
-        case 'kb-ask':
-            this._askKb?.(cmd.question);
-            return true;
-        case 'kb-sync-repo':
-            this._syncKbRepo?.(cmd.repo);
-            return true;
-        case 'tab':
+            case 'tab':
                 this._switchTab(cmd.value);
                 return true;
             case 'vpn-toggle':
