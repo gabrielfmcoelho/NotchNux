@@ -4,6 +4,7 @@ import {
     slugifyKb, formatQuickCaptureMarkdown, parseLintCounts,
     parseIndexCounts, searchKbIndex, distillerStatusLabel, parseKbState,
     parseQmdStatusCounts, parseAskResponse, extractRepoNames,
+    buildProcessArgs, parseInsightsPayload, formatProviderStatus,
 } from '../src/helpers/kb.js';
 
 let n = 0;
@@ -81,5 +82,11 @@ eq(extractRepoNames('## Repositórios (`repos/`) (2)\n- [[gestor-v2|gestor-v2]]\
     ['Bridge', 'gestor-v2'], 'extractRepoNames');
 eq(parseIndexCounts('## Guias & How-Tos (`guides/`) (4)\n## Armadilhas Conhecidas (`pitfalls/`) (1)').guides,
     4, 'parseIndexCounts guides');
+eq(buildProcessArgs('NotchNux', ['sync', 'bogus', 'analyze']), ['process', 'NotchNux', '--steps', 'sync,analyze'], 'buildProcessArgs filters invalid');
+eq(buildProcessArgs('', []), ['process', 'all', '--steps', 'sync,embed,lint'], 'buildProcessArgs defaults');
+const ins = parseInsightsPayload('{"counts":{"guides":4},"lint":{"broken":0},"qmd":{"ok":true,"vectors":99,"collections":{"kb":10}},"providers":{"claude":{"ready":false,"cooldown_min":12},"agy":{"ready":true,"cooldown_min":0}}}');
+eq(ins.counts.guides, 4, 'parseInsightsPayload counts');
+eq(ins.collections.kb, 10, 'parseInsightsPayload collections');
+eq(formatProviderStatus(ins.providers), 'Claude cd 12m · AGY ✓', 'formatProviderStatus');
 
 print(`kb-check: ${n} checks passed`);

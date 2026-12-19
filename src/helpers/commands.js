@@ -91,6 +91,11 @@ export const QUICK_ACTIONS = [
     { id: 'agy', aliases: ['antigravity', 'agents'], action: 'claude-view', value: 'sessions', label: 'Open Agents (Claude & Antigravity)' },
     { id: 'kb', aliases: ['vault', 'obsidian', 'brain'], action: 'claude-view', value: 'kb', label: 'Open Knowledge Base (dev-kb)' },
     { id: 'kb-embed', aliases: ['embed'], action: 'kb-embed', label: 'Embed all QMD collections (kb + skills + repo-docs)' },
+    { id: 'process-all', aliases: ['kb-process-all'], action: 'kb-process-all', label: 'Process all repos (sync, embed, lint)' },
+    { id: 'kb-insights', aliases: ['insights'], action: 'kb-sub', value: 'insights', label: 'Open KB Insights & Control Center' },
+    { id: 'kb-repos', aliases: ['repos'], action: 'kb-sub', value: 'repos', label: 'Open KB Repos Passthrough' },
+    { id: 'kb-push', aliases: ['push-kb'], action: 'kb-push', label: 'Commit & push dev-kb to GitHub' },
+    { id: 'kb-reindex', aliases: ['reindex'], action: 'kb-reindex', label: 'Reindex dev-kb & mirror repo-docs' },
     { id: 'kb-clean', aliases: ['kb-weekly', 'consolidate'], action: 'kb-consolidate', label: 'Run weekly KB consolidation & cleanup' },
     { id: 'guides', aliases: ['how-to', 'howto'], action: 'kb-guides', label: 'Open Guides & How-Tos catalog' },
     { id: 'graph', aliases: ['kb-graph'], action: 'kb-graph', label: 'Open Obsidian Graph View' },
@@ -162,6 +167,9 @@ export function parseCommand(text, tabs) {
     const kbSync = /^kb-sync\s+(\S+)$/i.exec(raw);
     if (kbSync)
         return { kind: 'kb-sync-repo', repo: kbSync[1].trim() };
+    const kbProc = /^process\s+(\S+)$/i.exec(raw);
+    if (kbProc)
+        return { kind: 'kb-process', repo: kbProc[1].trim() };
     const kbGuide = /^guide\s+(.+)$/i.exec(raw);
     if (kbGuide)
         return { kind: 'kb-guide', topic: kbGuide[1].trim() };
@@ -253,6 +261,7 @@ export function suggestCommands(rawText, tabs = []) {
         || /^kb\?\s+/i.test(raw)
         || /^kb\s+/i.test(raw)
         || /^kb-sync\s+/i.test(raw)
+        || /^process\s+/i.test(raw)
         || /^guide\s+/i.test(raw)
         || /^[tn]\s+/i.test(raw)
         || /^\d+\s*(m|min|h|hr)?$/i.test(raw);
@@ -268,6 +277,8 @@ export function suggestCommands(rawText, tabs = []) {
             return [{ kind: 'preview', group: 'Knowledge Base', key: 'kb', label: `Save to inbox: ${cmd.text}`, desc: 'Quick capture markdown', cmd }];
         if (cmd.kind === 'kb-sync-repo')
             return [{ kind: 'preview', group: 'Knowledge Base', key: 'kb-sync', label: `Sync repo docs: ${cmd.repo}`, desc: 'Refresh QMD collection', cmd }];
+        if (cmd.kind === 'kb-process')
+            return [{ kind: 'preview', group: 'Knowledge Base', key: 'process', label: `Process repo: ${cmd.repo}`, desc: 'Run full KB passthrough', cmd }];
         if (cmd.kind === 'kb-guide')
             return [{ kind: 'preview', group: 'Knowledge Base', key: 'guide', label: `Generate guide: ${cmd.topic}`, desc: 'Draft How-To in inbox/', cmd }];
         if (cmd.kind === 'focus')

@@ -318,6 +318,7 @@ const KeyboardFeatures = {
         case 'kb-search': return `Agentic KB search: ${cmd.query}`;
         case 'kb-ask': return `Ask dev-kb: ${cmd.question}`;
         case 'kb-sync-repo': return `Sync repo docs to QMD: ${cmd.repo}`;
+        case 'kb-process': return `Process repo passthrough: ${cmd.repo}`;
         case 'kb-guide': return `Generate How-To guide: ${cmd.topic}`;
         case 'tab': return `Open ${this._tabs[cmd.id]?.label ?? cmd.id}`;
         case 'action': return cmd.label;
@@ -399,6 +400,9 @@ const KeyboardFeatures = {
         case 'kb-sync-repo':
             this._syncKbRepo?.(cmd.repo);
             return true;
+        case 'kb-process':
+            this._processKbRepo?.(cmd.repo);
+            return true;
         case 'kb-guide':
             this._generateKbGuide?.(cmd.topic);
             return true;
@@ -433,6 +437,18 @@ const KeyboardFeatures = {
                 return true;
             case 'kb-embed':
                 this._embedKb?.('all');
+                return true;
+            case 'kb-process-all':
+                this._processKbRepo?.('all');
+                return true;
+            case 'kb-sub':
+                this._openKbSub?.(cmd.value);
+                return true;
+            case 'kb-push':
+                this._pushKb?.();
+                return true;
+            case 'kb-reindex':
+                this._reindexKb?.();
                 return true;
             case 'kb-consolidate':
                 this._consolidateKb?.();

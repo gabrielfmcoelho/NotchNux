@@ -219,3 +219,89 @@ export function extractRepoNames(indexMd) {
     }
     return [...new Set(out)].sort();
 }
+
+const VALID_PROCESS_STEPS = ['sync', 'analyze', 'guide', 'embed', 'lint'];
+
+export function buildProcessArgs(target, steps = ['sync', 'analyze', 'guide', 'embed', 'lint']) {
+    const cleanTarget = String(target || '').trim() || 'all';
+    const picked = (Array.isArray(steps) ? steps : [])
+        .map(s => String(s || '').trim().toLowerCase())
+        .filter(s => VALID_PROCESS_STEPS.includes(s));
+    const finalSteps = picked.length ? [...new Set(picked)] : ['sync', 'embed', 'lint'];
+    return ['process', cleanTarget, '--steps', finalSteps.join(',')];
+}
+
+export function parseInsightsPayload(raw) {
+    let obj = raw;
+    if (typeof raw === 'string') {
+        try {
+            obj = JSON.parse(raw || '{}');
+        } catch (e) {
+            obj = {};
+        }
+    }
+    if (!obj || typeof obj !== 'object')
+        obj = {};
+    const c = obj.counts || {};
+    const l = obj.lint || {};
+    const q = obj.qmd || {};
+    const col = q.collections || {};
+    const g = obj.git || {};
+    const p = obj.providers || {};
+    return {
+        total: Number(obj.total ?? q.total ?? 0),
+        vectors: Number(obj.vectors ?? q.vectors ?? 0),
+        pending: Number(obj.pending ?? q.pending ?? 0),
+        qmd_ok: Boolean(obj.qmd_ok ?? q.ok ?? false),
+        last_weekly: String(obj.last_weekly || ''),
+        embed: obj.embed && typeof obj.embed === 'object' ? obj.embed : {},
+        job: obj.job && typeof obj.job === 'object' ? obj.job : {},
+        job_log_exists: Boolean(obj.job_log_exists || obj.embed_log_exists),
+        embed_log_exists: Boolean(obj.embed_log_exists),
+        counts: {
+            total: Number(c.total || 0),
+            guides: Number(c.guides || 0),
+            pitfalls: Number(c.pitfalls || 0),
+            decisions: Number(c.decisions || 0),
+            patterns: Number(c.patterns || 0),
+            concepts: Number(c.concepts || 0),
+            questions: Number(c.questions || 0),
+            repos: Number(c.repos || 0),
+            inbox: Number(c.inbox || 0),
+        },
+        lint: {
+            stale: Number(l.stale || 0),
+            broken: Number(l.broken || 0),
+            orphans: Number(l.orphans || 0),
+            guides_issues: Number(l.guides_issues || 0),
+            week: String(l.week || ''),
+            updated: String(l.updated || ''),
+        },
+        collections: {
+            kb: Number(col.kb || 0),
+            skills: Number(col.skills || 0),
+            repo_docs: Number(col.repo_docs || 0),
+        },
+        providers: {
+            claude: { ready: Boolean(p.claude?.ready ?? true), cooldown_min: Number(p.claude?.cooldown_min || 0) },
+            agy: { ready: Boolean(p.agy?.ready ?? true), cooldown_min: Number(p.agy?.cooldown_min || 0) },
+        },
+        git: {
+            dirty: Number(g.dirty || 0),
+            ahead: Number(g.ahead || 0),
+            branch: String(g.branch || ''),
+            last_commit: String(g.last_commit || ''),
+        },
+        repos: Array.isArray(obj.repos) ? obj.repos.filter(r => r && r.name) : [],
+    };
+}
+
+export function formatProviderStatus(providers) {
+    const p = providers || {};
+    const fmtOne = (label, st) => {
+        if (!st || st.ready)
+            return `${label} ✓`;
+        return st.cooldown_min > 0 ? `${label} cd ${st.cooldown_min}m` : `${label} cd`;
+    };
+    return `${fmtOne('Claude', p.claude)} · ${fmtOne('AGY', p.agy)}`;
+}

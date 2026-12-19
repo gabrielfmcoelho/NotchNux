@@ -63,6 +63,11 @@ eq(parseCommand('kb-embed', TABS).action, 'kb-embed', 'kb-embed action');
 eq(parseCommand('kb-clean', TABS).action, 'kb-consolidate', 'kb-clean action');
 eq(parseCommand('guides', TABS).action, 'kb-guides', 'guides opens catalog');
 eq(parseCommand('guide setup zram', TABS), { kind: 'kb-guide', topic: 'setup zram' }, 'guide prefix');
+eq(parseCommand('process NotchNux', TABS), { kind: 'kb-process', repo: 'NotchNux' }, 'process prefix');
+eq(parseCommand('process-all', TABS).action, 'kb-process-all', 'process-all action');
+eq(parseCommand('insights', TABS).action, 'kb-sub', 'insights sub action');
+eq(parseCommand('kb-push', TABS).action, 'kb-push', 'kb-push action');
+eq(parseCommand('kb-reindex', TABS).action, 'kb-reindex', 'kb-reindex action');
 
 // ---- suggestCommands (dedicated zero-prefix Command Sheet) ----
 const zero = suggestCommands('', TABS);

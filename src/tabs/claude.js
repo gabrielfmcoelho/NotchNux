@@ -61,7 +61,8 @@ import { agyAlertFor, parseAgySessionsReport, parseAgyConfigReport } from '../he
 import {
     KB_VAULT_NAME, KB_QMD_URL, obsidianOpenUri, obsidianGraphUri,
     slugifyKb, formatQuickCaptureMarkdown, searchKbIndex, parseKbState,
-    parseAskResponse, extractRepoNames,
+    parseAskResponse, extractRepoNames, buildProcessArgs,
+    parseInsightsPayload, formatProviderStatus,
 } from '../helpers/kb.js';
 import { readTextAsync } from '../helpers/productivity.js';
 import { fmt } from '../helpers/format.js';
@@ -166,11 +167,13 @@ const ClaudeFeatures = {
             tokens: { data: null, loading: false, error: '', at: 0, window: 'today' },
             agy: { sessions: new Map(), loading: false, at: 0 },
             agyConfig: { data: null, loading: false, at: 0 },
-            kb: { sub: 'tasks', query: '', indexMd: '', state: null, loading: false, at: 0,
-                  vec: null, chat: [], asking: false, searchRes: null, searching: false,
+            kb: { sub: 'insights', query: '', indexMd: '', state: null, loading: false, at: 0,
+                  vec: null, insights: null, chat: [], asking: false, searchRes: null, searching: false,
                   maintBusy: false, embedLog: '', embedTimer: 0, showEmbedLog: false,
-                  showDrawer: false, syncRepo: '', mode: 'search', armedDiscard: null,
-                  armedQmd: false, armTimer: 0 },
+                  showDrawer: false, syncRepo: '', mode: 'search',
+                  processSteps: { sync: true, analyze: true, guide: true, embed: true, lint: true },
+                  armedDiscard: null, armedQmd: false, armedProcessAll: false,
+                  armedForceEmbed: false, armedStopJob: false, armTimer: 0 },
             // seq: newest load wins; key: the live folders a load covered.
             rules: { files: [], loaded: false, loading: false, seq: 0, key: null, error: '', armed: null },
             extras: { plugins: null, skills: [], overrides: [], loaded: false, loading: false, seq: 0, pseq: 0, key: null,
@@ -908,42 +911,55 @@ const ClaudeFeatures = {
         // ---- Knowledge Base (dev-kb + QMD) — calm 2-row redesign ----
         let kbView = new St.BoxLayout({ ...VERTICAL, x_expand: true });
 
-        // Row 1: unified Search/Ask bar + Mode toggle + Clear + Actions drawer + Refresh
+        // Row 1: unified 4-mode bar (Search / Ask / Guide / Note) + Clear + Actions drawer + Refresh
         let kbSearchRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-bottom: 6px;' });
-        let kbEntry = new St.Entry({ hint_text: 'Search dev-kb (Enter = agentic search)…', can_focus: true,
+        let kbEntry = new St.Entry({ hint_text: 'Search dev-kb / filter repos (Enter = agentic)…', can_focus: true,
             x_expand: true, style_class: 'nook-input nook-input-compact' });
         this._makeTypable(kbEntry);
         kbEntry.clutter_text.connect('text-changed', () => {
-            if (this._claude.kb.mode === 'ask')
+            let kb = this._claude.kb;
+            if (kb.mode !== 'search')
                 return;
-            this._claude.kb.query = kbEntry.get_text();
-            if (this._claude.kb.query.trim())
-                this._claude.kb.sub = 'search';
+            kb.query = kbEntry.get_text();
+            if (kb.sub !== 'repos' && kb.query.trim())
+                kb.sub = 'search';
             this._updateKbView(this._claudeUi?.kb);
         });
         kbEntry.clutter_text.connect('activate', () => {
+            let kb = this._claude.kb;
             let q = kbEntry.get_text().trim();
-            if (this._claude.kb.mode === 'ask') {
-                if (q) {
-                    kbEntry.set_text('');
-                    this._askKb(q);
-                }
+            if (!q)
                 return;
-            }
-            if (q)
+            if (kb.mode === 'ask') {
+                kbEntry.set_text('');
+                this._askKb(q);
+            } else if (kb.mode === 'guide') {
+                kbEntry.set_text('');
+                this._generateKbGuide(q);
+            } else if (kb.mode === 'note') {
+                kbEntry.set_text('');
+                this._kbQuickCapture(q);
+            } else {
                 this._searchKbAgentic(q);
+            }
         });
         kbSearchRow.add_child(kbEntry);
 
         let kbModeBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Search', can_focus: true,
-            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Switch between Search and Ask mode' });
+            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Cycle mode: Search, Ask, Guide, Note' });
         kbModeBtn.connect('clicked', () => {
             let kb = this._claude.kb;
-            kb.mode = kb.mode === 'ask' ? 'search' : 'ask';
-            kb.sub = kb.mode === 'ask' ? 'ask' : 'search';
-            kbEntry.set_hint_text(kb.mode === 'ask'
-                ? 'Ask dev-kb (Enter = Claude / AGY agent)…'
-                : 'Search dev-kb (Enter = agentic search)…');
+            let modes = ['search', 'ask', 'guide', 'note'];
+            kb.mode = modes[(modes.indexOf(kb.mode) + 1) % modes.length];
+            if (kb.mode === 'ask') kb.sub = 'ask';
+            else if (kb.mode === 'search' && kb.sub !== 'repos') kb.sub = 'search';
+            const hints = {
+                search: 'Search dev-kb / filter repos (Enter = agentic)…',
+                ask: 'Ask dev-kb (Enter = Claude / AGY agent)…',
+                guide: 'Generate How-To guide in inbox/ (Enter)…',
+                note: 'Quick capture draft into inbox/ (Enter)…',
+            };
+            kbEntry.set_hint_text(hints[kb.mode]);
             this._updateKbView(this._claudeUi?.kb);
             this._resizeClaudeTab();
         });
@@ -1018,29 +1034,26 @@ const ClaudeFeatures = {
         kbDrawer.add_child(kbDrawerRowB);
         kbView.add_child(kbDrawer);
 
-        // Row 2: Clickable Stat-Tabs (replaces passive KPIs + duplicate segment)
-        let kbStatRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-bottom: 6px;' });
+        // Row 2: 5 Clickable Control/Stat Tabs
+        let kbStatRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 5px; margin-bottom: 6px;' });
         let kbKpis = {};
         let kbStatBtns = {};
         for (let [tabId, kkey, klabel] of [
+            ['insights', 'stale', 'Insights'],
+            ['repos', 'repos', 'Repos'],
             ['tasks', 'activeTasks', 'Tasks'],
             ['inbox', 'inbox', 'Inbox'],
-            ['questions', 'openQuestions', 'Open'],
-            ['search', 'stale', 'Results'],
+            ['search', 'search', 'Search'],
         ]) {
             let b = new St.Button({ style_class: 'nn-kb-stat', x_expand: true, can_focus: true });
-            let inner = new St.BoxLayout({ x_expand: true, style: 'spacing: 4px;' });
+            let inner = new St.BoxLayout({ x_expand: true, style: 'spacing: 3px;' });
             let lbl = text(klabel, 'nook-card-meta', { x_expand: true });
-            let val = text('0', 'nn-claude-name');
+            let val = text(tabId === 'search' ? '⌕' : '0', 'nn-claude-name');
             inner.add_child(lbl);
             inner.add_child(val);
             b.set_child(inner);
             b.connect('clicked', () => {
-                if (tabId === 'questions') {
-                    this._openObsidianUri(obsidianOpenUri(KB_VAULT_NAME, '_dashboards/03-open-questions'));
-                    return;
-                }
-                this._claude.kb.sub = tabId;
+                this._claude.kb.sub = (tabId === 'search' && this._claude.kb.mode === 'ask') ? 'ask' : tabId;
                 this._updateKbView(this._claudeUi?.kb);
                 this._resizeClaudeTab();
             });
@@ -1083,11 +1096,15 @@ const ClaudeFeatures = {
         let kbEmbedTitle = text('Embed output', 'nn-claude-name', { x_expand: true });
         kbEmbedHead.add_child(kbEmbedTitle);
         let kbTailBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Tail', can_focus: true,
-            accessible_name: 'Tail embed-latest.log in terminal' });
+            accessible_name: 'Tail job-latest.log in terminal' });
         kbTailBtn.connect('clicked', () => this._openKbEmbedLog());
         kbEmbedHead.add_child(kbTailBtn);
+        let kbStopJobBtn = new St.Button({ style_class: 'nn-btn-danger-ghost', label: 'Stop', can_focus: true,
+            visible: false, accessible_name: 'Cancel active KB job (click twice to confirm)' });
+        kbStopJobBtn.connect('clicked', () => this._armCancelKbJob());
+        kbEmbedHead.add_child(kbStopJobBtn);
         let kbHideBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Hide', can_focus: true,
-            accessible_name: 'Hide embed output preview' });
+            accessible_name: 'Hide live job output preview' });
         kbHideBtn.connect('clicked', () => {
             this._claude.kb.showEmbedLog = false;
             this._updateKbView(this._claudeUi?.kb);
@@ -1176,8 +1193,8 @@ const ClaudeFeatures = {
             kb: { qmdBtn: kbQmdBtn, modeBtn: kbModeBtn, actionsBtn: kbActionsBtn, drawer: kbDrawer,
                   repoPickBtn: kbRepoPickBtn, kpis: kbKpis, statBtns: kbStatBtns, entry: kbEntry,
                   clearBtn: kbClearBtn, vecLabel: kbVecLabel, embedBtn: kbEmbedBtn, logBtn: kbLogBtn,
-                  embedBox: kbEmbedBox, embedTitle: kbEmbedTitle, embedLines: kbEmbedLines,
-                  list: kbList, sig: null },
+                  stopJobBtn: kbStopJobBtn, embedBox: kbEmbedBox, embedTitle: kbEmbedTitle,
+                  embedLines: kbEmbedLines, list: kbList, sig: null },
             mcp: { meta, btn: checkBtn, list: mcpList, sig: null },
             rules: { modeBtns, note: modeNote, list: rulesList, sig: null },
             extras: { note: extrasNote, list: extrasList, sig: null } };
@@ -2348,18 +2365,120 @@ const ClaudeFeatures = {
         this._openObsidianUri(obsidianOpenUri(KB_VAULT_NAME, '_dashboards/06-guides-catalog'));
     },
 
+    _openKbSub(sub) {
+        let valid = ['insights', 'repos', 'tasks', 'inbox', 'search', 'ask'];
+        this._claude.kb.sub = valid.includes(sub) ? sub : 'insights';
+        if (sub === 'ask') this._claude.kb.mode = 'ask';
+        else if (sub === 'search') this._claude.kb.mode = 'search';
+        this._openClaudeView('kb');
+    },
+
     _generateKbGuide(topic) {
         let t = String(topic ?? '').trim();
-        if (!t)
+        let kb = this._claude.kb;
+        if (!t || kb.maintBusy)
             return;
-        this._pushAlert({ kind: 'kb-guide', icon: 'document-new-symbolic', color: accentHex(),
-            title: 'dev-kb', value: `Generating guide…`, ms: 3000 });
+        kb.maintBusy = true;
+        kb.showEmbedLog = true;
+        kb.embedLog = `Generating guide: ${t}…`;
+        this._updateKbView(this._claudeUi?.kb);
+        this._resizeClaudeTab();
+        this._startKbEmbedPoll();
         run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'generate-guide', t, '--out', 'inbox'],
             { timeoutS: 180, procs: this._claude.procs }, (r) => {
                 if (this._destroyed) return;
-                if (r.ok)
-                    this._loadKbState(true);
+                kb.maintBusy = false;
+                this._stopKbEmbedPoll();
+                this._pollKbEmbedLog();
+                if (r.ok) {
+                    kb.sub = 'inbox';
+                    this._pushAlert({ kind: 'kb-guide', icon: 'object-select-symbolic', color: SYS.green,
+                        title: 'dev-kb', value: 'Guide draft saved to inbox', ms: ALERT_MS });
+                }
+                this._loadKbState(true);
             });
+    },
+
+    _processKbRepo(target = 'all', customSteps = null) {
+        let kb = this._claude.kb;
+        if (kb.maintBusy)
+            return;
+        let stepKeys = Array.isArray(customSteps)
+            ? customSteps
+            : Object.entries(kb.processSteps).filter(([, on]) => on).map(([k]) => k);
+        if (target === 'all' && !customSteps && (kb.processSteps.analyze || kb.processSteps.guide) && !kb.armedProcessAll) {
+            kb.armedProcessAll = true;
+            this._armKbReset();
+            this._updateKbView(this._claudeUi?.kb);
+            return;
+        }
+        this._clearKbArmTimer();
+        kb.armedProcessAll = false;
+        let args = buildProcessArgs(target, stepKeys);
+        kb.maintBusy = true;
+        kb.showEmbedLog = true;
+        kb.embedLog = `Starting kb-maintain ${args.join(' ')}…`;
+        this._openClaudeView('kb');
+        this._updateKbView(this._claudeUi?.kb);
+        this._resizeClaudeTab();
+        this._startKbEmbedPoll();
+        run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, ...args],
+            { timeoutS: 3600, procs: this._claude.procs }, () => {
+                if (this._destroyed) return;
+                kb.maintBusy = false;
+                this._stopKbEmbedPoll();
+                this._pollKbEmbedLog();
+                this._loadKbState(true);
+            });
+    },
+
+    _reindexKb() {
+        run([`${HOME_DIR}/.local/bin/kb-reindex`, '--sync-repo-docs'], { timeoutS: 120, procs: this._claude.procs }, () => {
+            if (!this._destroyed) this._loadKbState(true);
+        });
+        this._pushAlert({ kind: 'kb-reidx', icon: 'view-refresh-symbolic', color: accentHex(),
+            title: 'dev-kb', value: 'Reindexing & mirroring repo-docs…', ms: 2500 });
+    },
+
+    _pushKb() {
+        this._pushAlert({ kind: 'kb-push', icon: 'view-refresh-symbolic', color: accentHex(),
+            title: 'dev-kb', value: 'Pushing dev-kb…', ms: 2500 });
+        run([`${HOME_DIR}/.local/bin/kb-maintain`, 'push'], { timeoutS: 45, procs: this._claude.procs }, (r) => {
+            if (this._destroyed) return;
+            this._pushAlert({
+                kind: 'kb-push-done',
+                icon: r.ok ? 'object-select-symbolic' : 'dialog-warning-symbolic',
+                color: r.ok ? SYS.green : SYS.red,
+                title: 'dev-kb',
+                value: r.ok ? 'Pushed to GitHub' : 'Push failed',
+                ms: ALERT_MS,
+            });
+            this._loadKbState(true);
+        });
+    },
+
+    _resetKbCooldown() {
+        run([`${HOME_DIR}/.local/bin/kb-maintain`, 'reset-cooldown'], { timeoutS: 10, procs: this._claude.procs }, () => {
+            if (!this._destroyed) this._loadKbState(true);
+        });
+    },
+
+    _armCancelKbJob() {
+        let kb = this._claude.kb;
+        if (!kb.armedStopJob) {
+            kb.armedStopJob = true;
+            this._armKbReset();
+            this._updateKbView(this._claudeUi?.kb);
+            return;
+        }
+        this._clearKbArmTimer();
+        kb.armedStopJob = false;
+        run([`${HOME_DIR}/.local/bin/kb-maintain`, 'cancel'], { timeoutS: 10, procs: this._claude.procs }, () => {
+            if (this._destroyed) return;
+            kb.maintBusy = false;
+            this._stopKbEmbedPoll();
+            this._loadKbState(true);
+        });
     },
 
     _openKbSearch(query) {
@@ -2444,18 +2563,25 @@ const ClaudeFeatures = {
         }
     },
 
+    _kbLogPath() {
+        let j = `${HOME_DIR}/.cache/dev-kb/logs/job-latest.log`;
+        return GLib.file_test(j, GLib.FileTest.EXISTS)
+            ? j
+            : `${HOME_DIR}/.cache/dev-kb/logs/embed-latest.log`;
+    },
+
     _openKbEmbedLog() {
-        let logPath = `${HOME_DIR}/.cache/dev-kb/logs/embed-latest.log`;
+        let logPath = this._kbLogPath();
         if (!GLib.file_test(logPath, GLib.FileTest.EXISTS)) {
             this._pushAlert({ kind: 'kb-log', icon: 'dialog-information-symbolic', color: SYS.orange,
-                title: 'dev-kb', value: 'No embed log yet', ms: 2500 });
+                title: 'dev-kb', value: 'No job log yet', ms: 2500 });
             return;
         }
         this._openTerminal(null, ['tail', '-f', '-n', '200', logPath], { hold: true });
     },
 
     _pollKbEmbedLog() {
-        let logPath = `${HOME_DIR}/.cache/dev-kb/logs/embed-latest.log`;
+        let logPath = this._kbLogPath();
         run(['tail', '-n', '6', logPath], { timeoutS: 5, procs: this._claude.procs }, (r) => {
             if (this._destroyed)
                 return;
@@ -2482,24 +2608,33 @@ const ClaudeFeatures = {
         });
     },
 
-    _embedKb(target = 'all') {
+    _embedKb(target = 'all', force = false) {
         let kb = this._claude.kb;
         if (kb.maintBusy)
             return;
+        if (force && !kb.armedForceEmbed) {
+            kb.armedForceEmbed = true;
+            this._armKbReset();
+            this._updateKbView(this._claudeUi?.kb);
+            return;
+        }
+        this._clearKbArmTimer();
+        kb.armedForceEmbed = false;
         kb.maintBusy = true;
         kb.showEmbedLog = true;
-        kb.embedLog = 'Starting kb-maintain embed…';
+        kb.embedLog = `Starting kb-maintain embed ${target}${force ? ' --force' : ''}…`;
         this._updateKbView(this._claudeUi?.kb);
         this._resizeClaudeTab();
         this._startKbEmbedPoll();
-        run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'embed', target],
-            { timeoutS: 3600, procs: this._claude.procs }, () => {
-                if (this._destroyed) return;
-                kb.maintBusy = false;
-                this._stopKbEmbedPoll();
-                this._pollKbEmbedLog();
-                this._loadKbState(true);
-            });
+        let argv = ['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'embed', target];
+        if (force) argv.push('--force');
+        run(argv, { timeoutS: 3600, procs: this._claude.procs }, () => {
+            if (this._destroyed) return;
+            kb.maintBusy = false;
+            this._stopKbEmbedPoll();
+            this._pollKbEmbedLog();
+            this._loadKbState(true);
+        });
     },
 
     _consolidateKb() {
@@ -2587,6 +2722,9 @@ const ClaudeFeatures = {
                 this._claude.kb.armTimer = 0;
                 this._claude.kb.armedDiscard = null;
                 this._claude.kb.armedQmd = false;
+                this._claude.kb.armedProcessAll = false;
+                this._claude.kb.armedForceEmbed = false;
+                this._claude.kb.armedStopJob = false;
             }
             if (!this._destroyed && this._activeTab === 'claude' && this._claudeView === 'kb')
                 this._updateKbView(this._claudeUi?.kb);
@@ -2662,9 +2800,9 @@ const ClaudeFeatures = {
         });
 
         let checkMaintain = () => new Promise((resolve) => {
-            run([`${HOME_DIR}/.local/bin/kb-maintain`, 'status'], { timeoutS: 15, procs: this._claude.procs }, (r) => {
+            run([`${HOME_DIR}/.local/bin/kb-maintain`, 'insights'], { timeoutS: 15, procs: this._claude.procs }, (r) => {
                 if (!r.ok) { resolve(null); return; }
-                resolve(safeJson(r.out));
+                resolve(parseInsightsPayload(r.out));
             });
         });
 
@@ -2686,6 +2824,7 @@ const ClaudeFeatures = {
             kb.at = Date.now();
             kb.indexMd = indexMd || '';
             kb.vec = vecStatus || kb.vec;
+            kb.insights = vecStatus || kb.insights;
             let qMatch = /·\s*(\d+)\s*aberta/i.exec(openQMd || '');
             let openQCount = qMatch ? parseInt(qMatch[1], 10) : null;
             let hasAdv = Boolean(advManifest);
@@ -2717,8 +2856,9 @@ const ClaudeFeatures = {
             return;
         let kb = this._claude.kb;
         let st = kb.state;
+        const modeLabels = { search: 'Search', ask: 'Ask', guide: 'Guide', note: 'Note' };
         if (ui.modeBtn)
-            ui.modeBtn.set_label(kb.mode === 'ask' ? 'Ask' : 'Search');
+            ui.modeBtn.set_label(modeLabels[kb.mode] || 'Search');
         if (ui.drawer)
             ui.drawer.visible = Boolean(kb.showDrawer);
         if (ui.repoPickBtn)
@@ -2743,55 +2883,83 @@ const ClaudeFeatures = {
             }
         }
         if (st) {
+            let ins = kb.insights;
             let mem = st.qmd.memMb ? ` ${st.qmd.memMb}M` : '';
             let v = kb.vec;
             let vecPart = (v && Number.isFinite(v.vectors))
                 ? ` · ${v.vectors} vec${v.pending > 0 ? ` (${v.pending} pend)` : ' ✓'}`
                 : '';
+            let provPart = ins?.providers ? formatProviderStatus(ins.providers) : st.distiller.label;
             if (ui.vecLabel) {
-                ui.vecLabel.set_text(`${st.qmd.ok ? '●' : '○'} QMD${mem}${vecPart} · ${st.distiller.label}`);
+                ui.vecLabel.set_text(`${st.qmd.ok ? '●' : '○'} QMD${mem}${vecPart} · ${provPart}`);
                 ui.vecLabel.set_style(`color: ${st.qmd.ok ? 'rgba(255,255,255,0.62)' : SYS.red};`);
             }
+            let lintIssues = (ins?.lint?.broken || 0) + (ins?.lint?.stale || 0) + (ins?.lint?.orphans || 0) + (ins?.lint?.guides_issues || 0);
             for (let [k, lbl] of Object.entries(ui.kpis)) {
-                let cnt = st.counts[k] ?? 0;
-                lbl.set_text(k === 'stale' ? (cnt > 0 ? `${cnt}!` : '✓') : String(cnt));
-                if (k === 'inbox' && cnt > 0)
-                    lbl.set_style(`color: ${accentHex()};`);
-                else if (k === 'stale' && cnt > 0)
-                    lbl.set_style(`color: ${SYS.orange};`);
-                else
+                if (k === 'stale') {
+                    lbl.set_text(lintIssues > 0 ? `${lintIssues}!` : '✓');
+                    lbl.set_style(`color: ${lintIssues > 0 ? SYS.orange : SYS.green};`);
+                } else if (k === 'repos') {
+                    lbl.set_text(String(ins?.repos?.length ?? ins?.counts?.repos ?? 0));
                     lbl.set_style(null);
+                } else if (k === 'search') {
+                    lbl.set_text(kb.mode === 'ask' ? 'Ask' : '⌕');
+                    lbl.set_style(null);
+                } else {
+                    let cnt = st.counts[k] ?? 0;
+                    lbl.set_text(String(cnt));
+                    if (k === 'inbox' && cnt > 0)
+                        lbl.set_style(`color: ${accentHex()};`);
+                    else
+                        lbl.set_style(null);
+                }
             }
         }
         if (ui.clearBtn)
             ui.clearBtn.visible = kb.mode === 'ask' && kb.chat.length > 0;
-        let extRunning = Boolean(kb.vec?.embed?.running);
-        if (extRunning && !kb.maintBusy) {
+        let activeJob = kb.insights?.job?.running ? kb.insights.job : (kb.vec?.embed?.running ? kb.vec.embed : null);
+        if (activeJob && !kb.maintBusy) {
             kb.maintBusy = true;
             kb.showEmbedLog = true;
             this._startKbEmbedPoll();
         }
         if (ui.embedBtn)
-            ui.embedBtn.set_label(kb.maintBusy ? 'Embedding…' : 'Embed All');
+            ui.embedBtn.set_label(kb.maintBusy ? 'Working…' : 'Embed All');
         if (ui.logBtn)
-            ui.logBtn.visible = Boolean(kb.maintBusy || kb.vec?.embed_log_exists || kb.embedLog);
+            ui.logBtn.visible = Boolean(kb.maintBusy || kb.vec?.job_log_exists || kb.vec?.embed_log_exists || kb.embedLog);
+        if (ui.stopJobBtn) {
+            ui.stopJobBtn.visible = Boolean(kb.maintBusy);
+            ui.stopJobBtn.set_label(kb.armedStopJob ? 'Confirm stop?' : 'Stop');
+            if (kb.armedStopJob) {
+                ui.stopJobBtn.remove_style_class_name('nn-btn-danger-ghost');
+                ui.stopJobBtn.add_style_class_name('nn-btn-danger');
+            } else {
+                ui.stopJobBtn.remove_style_class_name('nn-btn-danger');
+                ui.stopJobBtn.add_style_class_name('nn-btn-danger-ghost');
+            }
+        }
         if (ui.embedBox) {
             let showBox = Boolean(kb.maintBusy || kb.showEmbedLog);
             let wasVis = ui.embedBox.visible;
             ui.embedBox.visible = showBox;
             if (showBox) {
-                let emb = kb.vec?.embed;
+                let job = kb.insights?.job || kb.vec?.embed || {};
+                let pct = Number.isFinite(job.progress) ? ` (${Math.round(job.progress * 100)}%)` : '';
                 let titleTxt = kb.maintBusy
-                    ? `● Embedding ${emb?.collection || 'all'}…`
-                    : (emb?.ok === false ? '✕ Last embed failed' : '✓ Last embed log');
+                    ? `● ${job.kind || 'job'} ${job.target || ''} · ${job.phase || 'running'}${pct}`
+                    : (job.ok === false ? '✕ Last job failed' : '✓ Last job log');
                 ui.embedTitle?.set_text(titleTxt);
-                let body = kb.embedLog || emb?.last_line || 'Waiting for log output…';
+                let body = kb.embedLog || job.last_line || 'Waiting for log output…';
                 ui.embedLines?.set_text(body);
             }
             if (showBox !== wasVis)
                 this._resizeClaudeTab();
         }
-        let sig = JSON.stringify([kb.sub, kb.mode, kb.query, kb.at, kb.asking, kb.searching, kb.searchRes, kb.chat, kb.vec, kb.armedDiscard, st?.tasks?.length, st?.inbox]);
+        let sig = JSON.stringify([
+            kb.sub, kb.mode, kb.query, kb.at, kb.asking, kb.searching, kb.searchRes,
+            kb.chat, kb.vec, kb.insights, kb.processSteps, kb.armedDiscard,
+            kb.armedProcessAll, kb.armedForceEmbed, kb.armedQmd, st?.tasks?.length, st?.inbox,
+        ]);
         if (sig === ui.sig)
             return;
         ui.sig = sig;
@@ -2801,7 +2969,143 @@ const ClaudeFeatures = {
             ui.list.add_child(text('Loading dev-kb…', 'nook-card-meta'));
             return;
         }
-        if (kb.sub === 'tasks') {
+        if (kb.sub === 'insights') {
+            let ins = kb.insights || parseInsightsPayload({});
+            let c = ins.counts;
+            let l = ins.lint;
+            let g = ins.git;
+            let col = ins.collections;
+
+            // Card 1: Vault & Health
+            let vCard = new St.BoxLayout({ style_class: 'nn-cc-card nn-cc-list', ...VERTICAL, x_expand: true, style: 'margin-bottom: 6px; spacing: 4px;' });
+            vCard.add_child(text('VAULT & HEALTH', 'nook-card-eyebrow'));
+            vCard.add_child(text(`Guides ${c.guides} · Pitfalls ${c.pitfalls} · Decisions ${c.decisions} · Patterns ${c.patterns} · Concepts ${c.concepts}`, 'nook-card-meta'));
+            let lintLine = `Broken ${l.broken} · Stale ${l.stale} · Orphans ${l.orphans} · Guide issues ${l.guides_issues} · Inbox ${c.inbox}`;
+            let lintBad = (l.broken + l.stale + l.orphans + l.guides_issues) > 0;
+            vCard.add_child(text(lintLine, 'nook-card-meta', { style: `color: ${lintBad ? SYS.orange : SYS.green};` }));
+            let gRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-top: 2px;' });
+            let gTxt = `Git ${g.branch || 'main'} · ${g.dirty} dirty · ${g.ahead} ahead`;
+            gRow.add_child(text(gTxt, 'nook-card-meta', { x_expand: true }));
+            let pushB = new St.Button({ style_class: (g.dirty > 0 || g.ahead > 0) ? 'nn-btn-primary' : 'nn-chip-subtle',
+                label: 'Push KB', can_focus: true });
+            pushB.connect('clicked', () => this._pushKb());
+            gRow.add_child(pushB);
+            vCard.add_child(gRow);
+            ui.list.add_child(vCard);
+
+            // Card 2: QMD & Providers
+            let qCard = new St.BoxLayout({ style_class: 'nn-cc-card nn-cc-list', ...VERTICAL, x_expand: true, style: 'margin-bottom: 6px; spacing: 4px;' });
+            qCard.add_child(text('QMD & PROVIDERS', 'nook-card-eyebrow'));
+            qCard.add_child(text(`kb ${col.kb} · skills ${col.skills} · repo-docs ${col.repo_docs} · ${ins.vectors} vec (${ins.pending} pend)`, 'nook-card-meta'));
+            let pRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-top: 2px;' });
+            pRow.add_child(text(formatProviderStatus(ins.providers), 'nook-card-meta', { x_expand: true }));
+            if (!ins.providers.claude.ready || !ins.providers.agy.ready) {
+                let cdB = new St.Button({ style_class: 'nn-chip-subtle', label: 'Reset CD', can_focus: true });
+                cdB.connect('clicked', () => this._resetKbCooldown());
+                pRow.add_child(cdB);
+            }
+            let rqB = new St.Button({
+                style_class: kb.armedQmd ? 'nn-btn-danger' : 'nn-btn-danger-ghost',
+                label: kb.armedQmd ? 'Confirm?' : 'Restart QMD',
+                can_focus: true,
+            });
+            rqB.connect('clicked', () => this._armRestartKbQmd());
+            pRow.add_child(rqB);
+            qCard.add_child(pRow);
+            ui.list.add_child(qCard);
+
+            // Card 3: Full Vault Actions
+            let aCard = new St.BoxLayout({ style_class: 'nn-cc-card nn-cc-list', ...VERTICAL, x_expand: true, style: 'spacing: 6px;' });
+            aCard.add_child(text('ACTIONS', 'nook-card-eyebrow'));
+            let r1 = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px;' });
+            for (let [lbl, fn] of [
+                ['Graph', () => this._openKbGraph()],
+                ['Guides', () => this._openKbGuides()],
+                ['Daily', () => this._openKbDaily()],
+                ['Lint', () => this._runKbLint()],
+            ]) {
+                let b = new St.Button({ style_class: 'nn-chip-subtle', label: lbl, x_expand: true, can_focus: true });
+                b.connect('clicked', fn);
+                r1.add_child(b);
+            }
+            let r2 = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px;' });
+            for (let [lbl, fn, cls] of [
+                ['Reindex', () => this._reindexKb(), 'nn-chip-subtle'],
+                ['Weekly', () => this._consolidateKb(), 'nn-chip-subtle'],
+                ['Embed All', () => this._embedKb('all', false), 'nn-chip-subtle'],
+                [kb.armedForceEmbed ? 'Confirm -f?' : 'Force Embed', () => this._embedKb('all', true), kb.armedForceEmbed ? 'nn-btn-danger' : 'nn-btn-danger-ghost'],
+            ]) {
+                let b = new St.Button({ style_class: cls, label: lbl, x_expand: true, can_focus: true });
+                b.connect('clicked', fn);
+                r2.add_child(b);
+            }
+            aCard.add_child(r1);
+            aCard.add_child(r2);
+            ui.list.add_child(aCard);
+        } else if (kb.sub === 'repos') {
+            let ins = kb.insights || parseInsightsPayload({});
+            let pCard = new St.BoxLayout({ style_class: 'nn-cc-card nn-cc-list', ...VERTICAL, x_expand: true, style: 'margin-bottom: 6px; spacing: 6px;' });
+            pCard.add_child(text('PASSTHROUGH STAGES', 'nook-card-eyebrow'));
+            let sRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 4px;' });
+            for (let [sk, sl] of [['sync', 'Sync'], ['analyze', 'Analyze'], ['guide', 'Guide'], ['embed', 'Embed'], ['lint', 'Lint']]) {
+                let on = Boolean(kb.processSteps[sk]);
+                let b = new St.Button({
+                    style_class: on ? 'nn-kb-stat nn-kb-stat-active' : 'nn-kb-stat',
+                    label: `${on ? '✓ ' : ''}${sl}`,
+                    x_expand: true,
+                    can_focus: true,
+                });
+                b.connect('clicked', () => {
+                    kb.processSteps[sk] = !kb.processSteps[sk];
+                    kb.armedProcessAll = false;
+                    this._updateKbView(this._claudeUi?.kb);
+                });
+                sRow.add_child(b);
+            }
+            pCard.add_child(sRow);
+            let actRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px;' });
+            let procAllBtn = new St.Button({
+                style_class: kb.armedProcessAll ? 'nn-btn-danger' : 'nn-btn-primary',
+                label: kb.armedProcessAll ? 'Confirm Process All?' : 'Process All',
+                x_expand: true,
+                can_focus: true,
+            });
+            procAllBtn.connect('clicked', () => this._processKbRepo('all'));
+            let syncAllBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Sync All Docs', can_focus: true });
+            syncAllBtn.connect('clicked', () => this._processKbRepo('all', ['sync', 'embed', 'lint']));
+            actRow.add_child(procAllBtn);
+            actRow.add_child(syncAllBtn);
+            pCard.add_child(actRow);
+            ui.list.add_child(pCard);
+
+            let q = String(kb.query || '').trim().toLowerCase();
+            let repos = (ins.repos || []).filter(r => !q || `${r.name} ${r.domain} ${r.product}`.toLowerCase().includes(q));
+            if (!repos.length) {
+                ui.list.add_child(text('No matching repository hubs.', 'nook-card-meta'));
+                return;
+            }
+            for (let r of repos.slice(0, 25)) {
+                let row = new St.BoxLayout({ style_class: 'nn-claude-row', x_expand: true, style: 'spacing: 6px;' });
+                let infoBtn = new St.Button({ x_expand: true, can_focus: true });
+                let col = new St.BoxLayout({ ...VERTICAL, x_expand: true });
+                col.add_child(text(r.name, 'nn-claude-name'));
+                let meta = [r.domain || 'repo', r.docs_count ? `${r.docs_count} docs` : 'no docs', r.has_analysis ? 'analyzed ✓' : 'unanalyzed'].join(' · ');
+                col.add_child(text(meta, 'nook-card-meta'));
+                infoBtn.set_child(col);
+                infoBtn.connect('clicked', () => {
+                    let sub = r.product ? `repos/${r.domain}/${r.product}/${r.name}` : `repos/${r.domain}/${r.name}`;
+                    this._openObsidianUri(obsidianOpenUri(KB_VAULT_NAME, sub));
+                });
+                let procB = new St.Button({ style_class: 'nn-chip-subtle', label: 'Process', can_focus: true });
+                procB.connect('clicked', () => this._processKbRepo(r.name));
+                let syncB = new St.Button({ style_class: 'nn-chip-subtle', label: 'Sync', can_focus: true });
+                syncB.connect('clicked', () => this._syncKbRepo(r.name));
+                row.add_child(infoBtn);
+                row.add_child(procB);
+                row.add_child(syncB);
+                ui.list.add_child(row);
+            }
+        } else if (kb.sub === 'tasks') {
             if (!st.tasks.length) {
                 ui.list.add_child(text('No agent tasks recorded yet.', 'nook-card-meta'));
                 return;
