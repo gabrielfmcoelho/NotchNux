@@ -146,6 +146,7 @@ const tRunProg = { ...tRun, stepsDone: 2, steps_done: 2 };
 ok(taskSignature([tRun]) !== taskSignature([tRunProg]), 'taskSignature changes on step progress');
 
 const stV2 = parseKbState({
+    nowSec: Math.floor(Date.parse('2026-12-18T23:05:00') / 1000),
     tasksObj: {
         's-plan': { session_id: 's-plan', status: 'active', phase: 'planning', edited_count: 0, updated_at: '2026-12-18T23:00:00' },
         's-phantom': { session_id: 's-phantom', status: 'done', phase: 'concluded', edited_count: 0, commit_count: 0, updated_at: '2026-12-18T22:00:00' },
@@ -154,6 +155,16 @@ const stV2 = parseKbState({
 });
 eq(stV2.counts.activeTasks, 1, 'parseKbState keeps active planning task');
 eq(stV2.tasks.map(x => x.session_id), ['s-plan', 's-done'], 'parseKbState filters phantom done task');
+
+const stExpire = parseKbState({
+    nowSec: Math.floor(Date.parse('2026-12-18T23:30:00Z') / 1000),
+    tasksObj: {
+        's-orphaned': { session_id: 's-orphaned', status: 'active', phase: 'planning', edited_count: 0, updated_at: '2026-12-18T23:00:00Z' },
+        's-fresh': { session_id: 's-fresh', status: 'active', phase: 'planning', edited_count: 0, updated_at: '2026-12-18T23:25:00Z' },
+    },
+});
+eq(stExpire.counts.activeTasks, 1, 'parseKbState expires stale 0-activity active phantom');
+eq(stExpire.tasks.map(x => x.session_id), ['s-fresh'], 'parseKbState keeps fresh active planning task');
 
 // OpenWiki + Extract canonical ordering & --max-llm-repos
 eq(buildProcessArgs('all', ['lint', 'extract', 'openwiki', 'sync'], 5),

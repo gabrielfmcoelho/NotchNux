@@ -267,7 +267,16 @@ export function parseKbState({
         .filter(t => t && typeof t === 'object')
         .map(normalizeTask)
         .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
-    const taskList = allTasks.filter(t => t.status === 'active' || t.isSubstantial);
+    const stalePhantomCutoffSec = nowSec - 15 * 60;
+    const isStaleActivePhantom = (t) => {
+        if (t.status !== 'active' || t.isSubstantial)
+            return false;
+        const ms = Date.parse(t.updated_at || '');
+        if (!Number.isFinite(ms))
+            return false;
+        return Math.floor(ms / 1000) < stalePhantomCutoffSec;
+    };
+    const taskList = allTasks.filter(t => (t.status === 'active' && !isStaleActivePhantom(t)) || t.isSubstantial);
     const activeTasks = taskList.filter(t => t.status === 'active');
     const idxCounts = parseIndexCounts(indexMd);
     const lintCounts = parseLintCounts(lintMd);
