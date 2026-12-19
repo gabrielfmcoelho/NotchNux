@@ -61,6 +61,9 @@ eq(parseCommand('ask gestor jwe', TABS), { kind: 'kb-ask', question: 'gestor jwe
 eq(parseCommand('kb-sync gestor-v2', TABS), { kind: 'kb-sync-repo', repo: 'gestor-v2' }, 'kb-sync prefix');
 eq(parseCommand('kb-embed', TABS).action, 'kb-embed', 'kb-embed action');
 eq(parseCommand('kb-clean', TABS).action, 'kb-consolidate', 'kb-clean action');
+eq(parseCommand('kb-sync-all', TABS).action, 'kb-sync-all', 'kb-sync-all action');
+eq(parseCommand('kb-consolidate-stale', TABS).action, 'kb-consolidate-stale', 'kb-consolidate-stale action');
+eq(parseCommand('kb-consolidate-daily', TABS).action, 'kb-consolidate-daily', 'kb-consolidate-daily action');
 eq(parseCommand('guides', TABS).action, 'kb-guides', 'guides opens catalog');
 eq(parseCommand('guide setup zram', TABS), { kind: 'kb-guide', topic: 'setup zram' }, 'guide prefix');
 eq(parseCommand('learn SQLite WAL', TABS), { kind: 'kb-learn', topic: 'SQLite WAL', academic: false, depth: 'quick' }, 'learn prefix');

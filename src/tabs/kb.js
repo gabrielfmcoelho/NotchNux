@@ -680,20 +680,40 @@ const KbFeatures = {
         });
     },
 
-    _consolidateKb() {
+    _syncKb() {
         let kb = this._claude.kb;
         if (kb.maintBusy) return;
-        this._markKbJobLaunched('Starting weekly consolidation…');
-        run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'consolidate'],
+        this._markKbJobLaunched('Syncing KB (reindex · lint · embed)…');
+        run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'sync'],
+            { timeoutS: 3600, procs: this._claude.procs }, (r) => {
+                if (this._destroyed) return;
+                kb.maintBusy = false;
+                this._stopKbEmbedPoll();
+                this._pollKbEmbedLog();
+                this._pushAlert({ kind: 'kb-sync-all-done',
+                    icon: r.ok ? 'object-select-symbolic' : 'dialog-warning-symbolic',
+                    color: r.ok ? SYS.green : SYS.red, title: 'dev-kb',
+                    value: r.ok ? 'KB sync complete (reindex · lint · embed)' : 'KB sync failed', ms: ALERT_MS });
+                this._loadKbState(true);
+            });
+    },
+
+    _consolidateKb(mode = 'weekly') {
+        let kb = this._claude.kb;
+        if (kb.maintBusy) return;
+        const m = ['stale', 'daily', 'weekly'].includes(mode) ? mode : 'weekly';
+        const label = m === 'stale' ? 'Stale review' : (m === 'daily' ? 'Daily summary' : 'Weekly consolidation');
+        this._markKbJobLaunched(`Starting ${label.toLowerCase()}…`);
+        run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'consolidate', m],
             { timeoutS: 900, procs: this._claude.procs }, (r) => {
                 if (this._destroyed) return;
                 kb.maintBusy = false;
                 this._stopKbEmbedPoll();
                 this._pollKbEmbedLog();
-                this._pushAlert({ kind: 'kb-consolidate-done',
+                this._pushAlert({ kind: `kb-consolidate-${m}-done`,
                     icon: r.ok ? 'object-select-symbolic' : 'dialog-warning-symbolic',
                     color: r.ok ? SYS.green : SYS.red, title: 'dev-kb',
-                    value: r.ok ? 'Weekly consolidation complete' : 'Consolidation failed', ms: ALERT_MS });
+                    value: r.ok ? `${label} complete` : `${label} failed`, ms: ALERT_MS });
                 this._loadKbState(true);
             });
     },
@@ -1184,14 +1204,30 @@ const KbFeatures = {
         pRow.add_child(rqB);
         qCard.add_child(pRow);
 
-        let actRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-top: 2px;' });
-        let syncLintB = new St.Button({ style_class: 'nn-chip-subtle', label: 'Sync & Lint', x_expand: true, can_focus: true });
-        syncLintB.connect('clicked', () => this._processKbRepo('all', ['sync', 'embed', 'lint']));
-        let weeklyB = new St.Button({ style_class: 'nn-chip-subtle', label: kb.maintBusy ? 'Working…' : 'Weekly Consolidate', x_expand: true, can_focus: true });
-        weeklyB.connect('clicked', () => this._consolidateKb());
-        actRow.add_child(syncLintB);
-        actRow.add_child(weeklyB);
-        qCard.add_child(actRow);
+        let syncB = new St.Button({
+            style_class: 'nn-chip-subtle',
+            label: kb.maintBusy ? 'Working…' : 'Sync (Reindex · Lint · Embed)',
+            x_expand: true, can_focus: true,
+        });
+        syncB.connect('clicked', () => this._syncKb());
+        qCard.add_child(syncB);
+
+        qCard.add_child(text('CONSOLIDATE', 'nook-card-eyebrow', { style: 'margin-top: 2px;' }));
+        let consRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 5px;' });
+        let staleB = new St.Button({
+            style_class: l.stale > 0 ? 'nn-btn-primary' : 'nn-chip-subtle',
+            label: l.stale > 0 ? `Stale ${l.stale}` : 'Stale ✓',
+            x_expand: true, can_focus: true,
+        });
+        staleB.connect('clicked', () => this._consolidateKb('stale'));
+        let dailyB = new St.Button({ style_class: 'nn-chip-subtle', label: 'Daily', x_expand: true, can_focus: true });
+        dailyB.connect('clicked', () => this._consolidateKb('daily'));
+        let weeklyB = new St.Button({ style_class: 'nn-chip-subtle', label: 'Weekly', x_expand: true, can_focus: true });
+        weeklyB.connect('clicked', () => this._consolidateKb('weekly'));
+        consRow.add_child(staleB);
+        consRow.add_child(dailyB);
+        consRow.add_child(weeklyB);
+        qCard.add_child(consRow);
         ui.list.add_child(qCard);
     },
 

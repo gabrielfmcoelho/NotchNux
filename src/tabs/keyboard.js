@@ -454,8 +454,17 @@ const KeyboardFeatures = {
             case 'kb-reindex':
                 this._reindexKb?.();
                 return true;
+            case 'kb-sync-all':
+                this._syncKb?.();
+                return true;
+            case 'kb-consolidate-stale':
+                this._consolidateKb?.('stale');
+                return true;
+            case 'kb-consolidate-daily':
+                this._consolidateKb?.('daily');
+                return true;
             case 'kb-consolidate':
-                this._consolidateKb?.();
+                this._consolidateKb?.('weekly');
                 return true;
             case 'tab':
                 this._switchTab(cmd.value);
