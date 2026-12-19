@@ -56,7 +56,7 @@ import {
     CLAUDE_DIR, remoteAtStartup, setRemoteAtStartup, editorApp,
 } from '../helpers/claude.js';
 import { run, killAll } from '../helpers/proc.js';
-import { fmtTokens, shortModelName, parseTokenReport } from '../helpers/tokens.js';
+import { fmtTokens, shortModelName, parseTokenReport, parseAgyUsageReport } from '../helpers/tokens.js';
 import { agyAlertFor, parseAgySessionsReport, parseAgyConfigReport } from '../helpers/antigravity.js';
 import {
     KB_VAULT_NAME, KB_QMD_URL, obsidianOpenUri, obsidianGraphUri,
@@ -165,7 +165,10 @@ const ClaudeFeatures = {
             monitor: null, monitorId: 0, debounceId: 0, sweepId: 0,
             cancellable: null, seq: 0, pillSig: '',
             mcp: { auth: null, check: null, running: false, error: '' },
-            tokens: { data: null, loading: false, error: '', at: 0, window: 'today' },
+            tokens: {
+                data: null, loading: false, error: '', at: 0, window: 'today',
+                agyQuota: null, agyQuotaLoading: false, agyQuotaError: '', agyQuotaAt: 0,
+            },
             agy: { sessions: new Map(), loading: false, at: 0 },
             agyConfig: { data: null, loading: false, at: 0 },
             kb: { sub: 'insights', query: '', indexMd: '', state: null, loading: false, at: 0,
@@ -1499,7 +1502,31 @@ const ClaudeFeatures = {
     },
 
     // ---- Tokens view (Claude Code + Antigravity) ----
+    _loadAgyQuota(force = false) {
+        let t = this._claude.tokens;
+        if (t.agyQuotaLoading || (!force && t.agyQuotaAt && Date.now() - t.agyQuotaAt < 60000))
+            return;
+        t.agyQuotaLoading = true;
+        this._updateClaudeTokens(this._claudeUi?.tokens);
+        let agyBin = GLib.file_test(`${HOME_DIR}/.local/bin/agy`, GLib.FileTest.IS_EXECUTABLE)
+            ? `${HOME_DIR}/.local/bin/agy`
+            : 'agy';
+        run([agyBin, 'usage', '--json'], { timeoutS: 20, procs: this._claude.procs }, r => {
+            t.agyQuotaLoading = false;
+            if (this._destroyed)
+                return;
+            t.agyQuotaAt = Date.now();
+            let parsed = r.ok ? parseAgyUsageReport(r.out) : null;
+            if (parsed)
+                t.agyQuota = parsed;
+            t.agyQuotaError = parsed ? '' : (r.err?.trim() || 'Quota unavailable');
+            this._updateClaudeTokens(this._claudeUi?.tokens);
+            this._resizeClaudeTab();
+        });
+    },
+
     _loadClaudeTokens(force = false) {
+        this._loadAgyQuota(force);
         let t = this._claude.tokens;
         if (t.loading || (!force && Date.now() - t.at < 30000))
             return;
@@ -1531,7 +1558,10 @@ const ClaudeFeatures = {
                 b.remove_style_class_name('nook-segment-active');
         }
         let u = this._claude.usage;
-        let sig = JSON.stringify([win, t.loading, t.error, t.data, u?.fiveHour?.pct, u?.weekly?.pct]);
+        let sig = JSON.stringify([
+            win, t.loading, t.error, t.data, u?.fiveHour?.pct, u?.weekly?.pct,
+            t.agyQuotaLoading, t.agyQuotaError, t.agyQuota,
+        ]);
         if (sig === ui.sig)
             return;
         ui.sig = sig;
@@ -1545,7 +1575,34 @@ const ClaudeFeatures = {
             return;
         }
 
-        const addCard = (eyebrow, bucket, extraLine, models = []) => {
+        const quotaColor = (pct) => (pct >= 85 ? SYS.red : pct >= 60 ? SYS.orange : '#34d399');
+        const addQuotaRows = (card, rows) => {
+            for (let r of rows) {
+                let pct = Math.max(0, Math.min(100, Math.round(r.usedPct)));
+                let wrap = new St.BoxLayout({ ...VERTICAL, x_expand: true, style: 'spacing: 2px; margin-top: 2px;' });
+                let lblRow = new St.BoxLayout({ x_expand: true });
+                lblRow.add_child(text(r.label, 'nook-card-meta', { x_expand: true }));
+                let rightBits = [`${pct}% used`];
+                if (Number.isFinite(r.remainingPct))
+                    rightBits[0] = `${pct}% used (${r.remainingPct}% left)`;
+                if (r.resetMs)
+                    rightBits.push(fmtReset(r.resetMs));
+                lblRow.add_child(text(rightBits.join(' · '), 'nook-card-meta', { style: `color: ${quotaColor(pct)};` }));
+                wrap.add_child(lblRow);
+                let track = new St.BoxLayout({ style_class: 'nn-tok-bar', x_expand: true, style: 'height: 6px; border-radius: 3px;' });
+                if (pct > 0) {
+                    let fill = new St.Widget({
+                        style: `height: 6px; border-radius: 3px; background-color: ${quotaColor(pct)};`,
+                        width: Math.max(4, Math.round((pct / 100) * 380)),
+                    });
+                    track.add_child(fill);
+                }
+                wrap.add_child(track);
+                card.add_child(wrap);
+            }
+        };
+
+        const addCard = (eyebrow, bucket, extraLine, models = [], quotaRows = [], quotaNote = '') => {
             let card = new St.BoxLayout({ style_class: 'nn-cc-card nn-cc-list', ...VERTICAL, x_expand: true });
             card.add_child(text(eyebrow, 'nook-card-eyebrow'));
             let top = new St.BoxLayout({ x_expand: true });
@@ -1559,6 +1616,10 @@ const ClaudeFeatures = {
             card.add_child(text(parts.join(' · '), 'nook-card-meta'));
             if (extraLine)
                 card.add_child(text(extraLine, 'nook-card-meta'));
+            if (quotaRows.length)
+                addQuotaRows(card, quotaRows);
+            if (quotaNote)
+                card.add_child(text(quotaNote, 'nook-card-meta'));
             for (let m of models.slice(0, 3)) {
                 let row = new St.BoxLayout({ x_expand: true });
                 row.add_child(text(shortModelName(m.model), 'nook-card-meta', { x_expand: true }));
@@ -1597,16 +1658,40 @@ const ClaudeFeatures = {
         heroCard.add_child(legend);
         ui.list.add_child(heroCard);
 
-        let clExtra = [
-            u?.fiveHour ? `5-hour ${Math.round(u.fiveHour.pct)}%` : null,
-            u?.weekly ? `weekly ${Math.round(u.weekly.pct)}%` : null,
-        ].filter(Boolean).join(' · ');
-        addCard('CLAUDE CODE', cl[win], clExtra, win === 'today' ? cl.byModelToday : cl.byModelWeek);
+        let clQuotaRows = [];
+        if (u?.fiveHour)
+            clQuotaRows.push({ label: '5-hour', usedPct: u.fiveHour.pct, resetMs: u.fiveHour.resetsAt });
+        if (u?.weekly)
+            clQuotaRows.push({ label: 'Weekly', usedPct: u.weekly.pct, resetMs: u.weekly.resetsAt });
+        addCard('CLAUDE CODE', cl[win], '', win === 'today' ? cl.byModelToday : cl.byModelWeek, clQuotaRows);
 
         let agExtra = ag.activeConversations > 0
             ? `${ag.activeConversations} active conversation${ag.activeConversations === 1 ? '' : 's'}`
             : 'No recent conversations';
-        addCard('ANTIGRAVITY', ag[win], agExtra, win === 'today' ? ag.byModelToday : ag.byModelWeek);
+        let agQuotaRows = [];
+        let agQuotaNotes = [];
+        if (t.agyQuota?.groups?.length) {
+            let primary = t.agyQuota.groups.find(g => /gemini/i.test(g.name)) || t.agyQuota.groups[0];
+            if (primary.fiveHour)
+                agQuotaRows.push({ label: `${primary.shortName} 5-hour`, ...primary.fiveHour });
+            if (primary.weekly)
+                agQuotaRows.push({ label: `${primary.shortName} weekly`, ...primary.weekly });
+            for (let g of t.agyQuota.groups) {
+                if (g === primary) continue;
+                let touched = (g.fiveHour?.usedPct || 0) > 0 || (g.weekly?.usedPct || 0) > 0;
+                if (touched) {
+                    if (g.fiveHour) agQuotaRows.push({ label: `${g.shortName} 5-hour`, ...g.fiveHour });
+                    if (g.weekly) agQuotaRows.push({ label: `${g.shortName} weekly`, ...g.weekly });
+                } else {
+                    agQuotaNotes.push(`${g.shortName} · 5h 0% · weekly 0% used`);
+                }
+            }
+        } else if (t.agyQuotaLoading) {
+            agQuotaNotes.push('Fetching Antigravity quota…');
+        } else if (t.agyQuotaError) {
+            agQuotaNotes.push('Antigravity quota unavailable (run agy login)');
+        }
+        addCard('ANTIGRAVITY', ag[win], agExtra, win === 'today' ? ag.byModelToday : ag.byModelWeek, agQuotaRows, agQuotaNotes.join(' · '));
     },
 
     // ---- Rules view ----

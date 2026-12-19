@@ -184,3 +184,110 @@ export function parseTokenReport(text) {
         combined: { today: norm(d.combined?.today), week: norm(d.combined?.week) },
     };
 }
+
+// Parse JSON emitted by `agy usage --json`.
+// Returns { groups: [{ name, shortName, fiveHour, weekly }], fiveHour, weekly } or null.
+export function parseAgyUsageReport(rawStdout) {
+    const raw = String(rawStdout ?? '').trim();
+    if (!raw)
+        return null;
+    const s = raw.indexOf('{');
+    const e = raw.lastIndexOf('}');
+    if (s === -1 || e <= s)
+        return null;
+    let obj;
+    try {
+        obj = JSON.parse(raw.slice(s, e + 1));
+    } catch (err) {
+        return null;
+    }
+    if (!obj || typeof obj !== 'object')
+        return null;
+    if (obj.status && obj.status !== 'SUCCESS')
+        return null;
+
+    const shortGroupName = (name) => {
+        if (/gemini/i.test(name)) return 'Gemini';
+        if (/claude|gpt/i.test(name)) return 'Claude/GPT';
+        return name;
+    };
+    const parseReset = (val) => {
+        if (!val) return null;
+        const ms = Date.parse(String(val));
+        return Number.isFinite(ms) ? ms : null;
+    };
+    const normBucket = (b) => {
+        const rawFrac = Number(b?.remaining_fraction);
+        if (!Number.isFinite(rawFrac))
+            return null;
+        const clamped = Math.max(0, Math.min(1, rawFrac));
+        const remainingPct = Math.round(clamped * 100);
+        const usedPct = Math.max(0, Math.min(100, 100 - remainingPct));
+        return {
+            id: String(b?.id || ''),
+            window: String(b?.window || ''),
+            usedPct,
+            remainingPct,
+            resetMs: parseReset(b?.reset_time),
+        };
+    };
+
+    let groups = [];
+    const rawGroups = obj?.command?.data?.groups;
+    if (Array.isArray(rawGroups) && rawGroups.length > 0) {
+        for (const g of rawGroups) {
+            if (!g || typeof g !== 'object')
+                continue;
+            const name = String(g.name || 'Models');
+            let fiveHour = null;
+            let weekly = null;
+            for (const b of (Array.isArray(g.buckets) ? g.buckets : [])) {
+                const nb = normBucket(b);
+                if (!nb) continue;
+                const bname = String(b?.name || '');
+                if (nb.window === '5h' || /five\s*hour/i.test(bname)) {
+                    nb.window = '5h';
+                    fiveHour = nb;
+                } else if (nb.window === 'weekly' || /weekly/i.test(bname)) {
+                    nb.window = 'weekly';
+                    weekly = nb;
+                }
+            }
+            if (fiveHour || weekly) {
+                groups.push({ name, shortName: shortGroupName(name), fiveHour, weekly });
+            }
+        }
+    }
+
+    // Fallback: parse tab-separated `response` lines `<group>\t<window>\t<N>%\t<isoReset>`.
+    if (!groups.length && typeof obj.response === 'string' && obj.response.trim()) {
+        const byName = new Map();
+        for (const line of obj.response.split('\n')) {
+            const cols = line.split('\t');
+            if (cols.length < 3) continue;
+            const name = cols[0].trim();
+            const winLabel = cols[1].trim();
+            const pctM = /(\d+(?:\.\d+)?)\s*%/.exec(cols[2]);
+            if (!name || !pctM) continue;
+            const remainingPct = Math.max(0, Math.min(100, Math.round(Number(pctM[1]))));
+            const usedPct = Math.max(0, Math.min(100, 100 - remainingPct));
+            const resetMs = parseReset(cols[3]?.trim());
+            const entry = byName.get(name) || { name, shortName: shortGroupName(name), fiveHour: null, weekly: null };
+            if (/five\s*hour|5h/i.test(winLabel))
+                entry.fiveHour = { id: '', window: '5h', usedPct, remainingPct, resetMs };
+            else if (/weekly/i.test(winLabel))
+                entry.weekly = { id: '', window: 'weekly', usedPct, remainingPct, resetMs };
+            byName.set(name, entry);
+        }
+        groups = [...byName.values()].filter(g => g.fiveHour || g.weekly);
+    }
+
+    if (!groups.length)
+        return null;
+    const primary = groups.find(g => /gemini/i.test(g.name)) || groups[0];
+    return {
+        groups,
+        fiveHour: primary?.fiveHour ?? null,
+        weekly: primary?.weekly ?? null,
+    };
+}

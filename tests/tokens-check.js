@@ -2,7 +2,7 @@
 // Tests parseClaudeJsonl, parseAntigravityJsonl, aggregateTokens, fmtTokens, shortModelName, and token-stats.py.
 import GLib from 'gi://GLib';
 import {
-    parseClaudeJsonl, parseAntigravityJsonl, aggregateTokens, fmtTokens, shortModelName, parseTokenReport,
+    parseClaudeJsonl, parseAntigravityJsonl, aggregateTokens, fmtTokens, shortModelName, parseTokenReport, parseAgyUsageReport,
 } from '../src/helpers/tokens.js';
 
 let n = 0;
@@ -61,6 +61,53 @@ eq([shortModelName('claude-opus-5-5'), shortModelName('claude-sonnet-4-6-2025092
     ok(report !== null && report.today.length === 10, 'token-stats.py returned valid report');
     ok(report.combined.week.total === report.claude.week.total + report.antigravity.week.total,
         'combined week total equals claude + antigravity');
+}
+
+// ---- parseAgyUsageReport ----
+{
+    const sample = JSON.stringify({
+        status: 'SUCCESS',
+        response: 'Gemini Models\tWeekly Limit Remaining\t53%\t2026-12-25T15:38:26Z\nGemini Models\tFive Hour Limit Remaining\t40%\t2026-12-19T06:38:26Z\n',
+        command: {
+            name: 'usage',
+            data: {
+                groups: [
+                    {
+                        name: 'Gemini Models',
+                        buckets: [
+                            { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.5337, reset_time: '2026-12-25T15:38:26Z' },
+                            { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.3980, reset_time: '2026-12-19T06:38:26Z' },
+                        ],
+                    },
+                    {
+                        name: 'Claude and GPT models',
+                        buckets: [
+                            { id: '3p-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 1 },
+                            { id: '3p-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 1 },
+                        ],
+                    },
+                ],
+            },
+        },
+    });
+    const q = parseAgyUsageReport(sample);
+    ok(q !== null && q.groups.length === 2, 'parseAgyUsageReport groups length');
+    eq([q.fiveHour.usedPct, q.fiveHour.remainingPct], [60, 40], 'gemini 5h used/remaining');
+    eq([q.weekly.usedPct, q.weekly.remainingPct], [47, 53], 'gemini weekly used/remaining');
+    ok(Number.isFinite(q.fiveHour.resetMs) && q.fiveHour.resetMs > 0, 'gemini 5h resetMs parsed');
+    eq([q.groups[1].shortName, q.groups[1].fiveHour.usedPct, q.groups[1].weekly.usedPct], ['Claude/GPT', 0, 0], '3p group untouched');
+
+    // TSV fallback
+    const tsv = parseAgyUsageReport(JSON.stringify({
+        status: 'SUCCESS',
+        response: 'Gemini Models\tWeekly Limit Remaining\t53%\t2026-12-25T15:38:26Z\nGemini Models\tFive Hour Limit Remaining\t40%\t2026-12-19T06:38:26Z\n',
+    }));
+    ok(tsv !== null && tsv.fiveHour.usedPct === 60 && tsv.weekly.usedPct === 47, 'parseAgyUsageReport TSV fallback');
+
+    // Invalid / error cases
+    eq(parseAgyUsageReport(''), null, 'parseAgyUsageReport empty');
+    eq(parseAgyUsageReport('{"status":"ERROR"}'), null, 'parseAgyUsageReport error status');
+    eq(parseAgyUsageReport('not json'), null, 'parseAgyUsageReport invalid json');
 }
 
 print(`tokens-check: ${n} checks passed`);
