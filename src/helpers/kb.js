@@ -124,6 +124,133 @@ export function distillerStatusLabel(cooldownObj, nowSec = Math.floor(Date.now()
     return { provider: 'fallback', label: 'Fallback', ok: false };
 }
 
+export function normalizeTask(t = {}) {
+    const raw = t && typeof t === 'object' ? t : {};
+    const rawSt = String(raw.status || 'active').toLowerCase();
+    let status = 'active';
+    if (['canceled', 'cancelled', 'paused'].includes(rawSt))
+        status = 'canceled';
+    else if (rawSt === 'error')
+        status = 'error';
+    else if (rawSt === 'done' || rawSt === 'concluded' || rawSt === 'completed')
+        status = 'done';
+
+    const rawPh = String(raw.phase || '').toLowerCase();
+    let phase = rawPh;
+    if (!phase) {
+        if (status === 'active')
+            phase = (Number(raw.edited_count || 0) > 0 || Number(raw.commit_count || 0) > 0 || (Array.isArray(raw.steps) && raw.steps.length > 0)) ? 'running' : 'planning';
+        else if (status === 'done')
+            phase = 'concluded';
+        else
+            phase = status;
+    }
+
+    const repos = [];
+    const rt = raw.repos_touched;
+    if (rt && typeof rt === 'object' && !Array.isArray(rt)) {
+        for (const [name, br] of Object.entries(rt)) {
+            if (name)
+                repos.push({ name: String(name), branch: String(br || '') });
+        }
+        repos.sort((a, b) => a.name.localeCompare(b.name));
+    }
+    if (!repos.length && raw.repo) {
+        repos.push({ name: String(raw.repo), branch: String(raw.branch || '') });
+    }
+    const repoLabel = repos.length
+        ? repos.map(r => (r.branch ? `${r.name} (${r.branch})` : r.name)).join(', ')
+        : String(raw.domain || 'workspace');
+
+    const cleanLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const summary = cleanLine(raw.summary);
+    const initialPrompt = cleanLine(raw.initial_prompt);
+    const lastPrompt = cleanLine(raw.last_prompt);
+    const title = summary || initialPrompt || lastPrompt || repoLabel;
+    const focus = cleanLine(raw.focus);
+
+    const steps = Array.isArray(raw.steps) ? raw.steps.filter(s => s && s.title) : [];
+    const stepsTotal = Number(raw.steps_total ?? steps.length ?? 0);
+    const stepsDone = Number(raw.steps_done ?? steps.filter(s => String(s.status || '').toLowerCase() === 'done').length ?? 0);
+    const curStepObj = steps.find(s => String(s.status || '').toLowerCase() === 'in_progress')
+        || [...steps].reverse().find(s => String(s.status || '').toLowerCase() === 'done');
+    const currentStep = curStepObj ? cleanLine(curStepObj.title) : '';
+
+    const hasPlan = Boolean(cleanLine(raw.plan_summary));
+    const artifactsCount = Array.isArray(raw.artifacts) ? raw.artifacts.filter(Boolean).length : 0;
+    const notesCount = Array.isArray(raw.notes_created) ? raw.notes_created.filter(Boolean).length : 0;
+    const editedCount = Number(raw.edited_count || 0);
+    const commitCount = Number(raw.commit_count || 0);
+    const errorCount = Number(raw.error_count || 0);
+    const isSubstantial = Boolean(
+        editedCount >= 1 || commitCount >= 1 || status === 'error'
+        || (errorCount >= 1 && cleanLine(raw.last_error))
+        || artifactsCount >= 1
+        || notesCount >= 1 || steps.length >= 1 || hasPlan || summary
+    );
+
+    let badge;
+    if (status === 'active') {
+        if (phase === 'planning')
+            badge = { icon: '◎', label: 'Plan', tone: 'accent', active: true };
+        else if (phase === 'running' || phase === 'executing')
+            badge = { icon: '●', label: stepsTotal > 0 ? `Run ${stepsDone}/${stepsTotal}` : 'Run', tone: 'green', active: true };
+        else
+            badge = { icon: '●', label: 'Active', tone: 'green', active: true };
+    } else if (status === 'canceled') {
+        badge = { icon: '✕', label: 'Canceled', tone: 'orange', active: false };
+    } else if (status === 'error') {
+        badge = { icon: '!', label: 'Error', tone: 'red', active: false };
+    } else {
+        badge = { icon: '✓', label: 'Done', tone: 'muted', active: false };
+    }
+
+    return {
+        ...raw,
+        session_id: String(raw.session_id || ''),
+        agent: String(raw.agent || '?'),
+        status,
+        phase,
+        updated_at: String(raw.updated_at || ''),
+        started_at: String(raw.started_at || ''),
+        repos,
+        repoLabel,
+        summary,
+        initialPrompt,
+        title,
+        focus,
+        steps,
+        stepsDone,
+        stepsTotal,
+        currentStep,
+        hasPlan,
+        artifactsCount,
+        notesCount,
+        editedCount,
+        commitCount,
+        errorCount,
+        isSubstantial,
+        badge,
+    };
+}
+
+export function formatTaskBadge(t) {
+    return normalizeTask(t).badge;
+}
+
+export function taskSignature(tasks = []) {
+    if (!Array.isArray(tasks) || !tasks.length)
+        return '';
+    return tasks.slice(0, 15).map(t => {
+        const n = t && t.badge ? t : normalizeTask(t);
+        return [
+            n.session_id, n.status, n.phase, n.updated_at, n.editedCount,
+            n.commitCount, n.errorCount, n.stepsDone, n.stepsTotal,
+            n.focus, n.summary, n.hasPlan ? 1 : 0, n.artifactsCount, n.notesCount, n.repoLabel,
+        ].join('|');
+    }).join(';;');
+}
+
 export function parseKbState({
     tasksObj = {},
     indexMd = '',
@@ -136,9 +263,11 @@ export function parseKbState({
     hasAdvancedUri = false,
     nowSec = Math.floor(Date.now() / 1000),
 } = {}) {
-    const taskList = Object.values(tasksObj && typeof tasksObj === 'object' ? tasksObj : {})
+    const allTasks = Object.values(tasksObj && typeof tasksObj === 'object' ? tasksObj : {})
         .filter(t => t && typeof t === 'object')
+        .map(normalizeTask)
         .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+    const taskList = allTasks.filter(t => t.status === 'active' || t.isSubstantial);
     const activeTasks = taskList.filter(t => t.status === 'active');
     const idxCounts = parseIndexCounts(indexMd);
     const lintCounts = parseLintCounts(lintMd);

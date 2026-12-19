@@ -5,6 +5,7 @@ import {
     parseIndexCounts, searchKbIndex, distillerStatusLabel, parseKbState,
     parseQmdStatusCounts, parseAskResponse, extractRepoNames,
     buildProcessArgs, parseInsightsPayload, formatProviderStatus,
+    normalizeTask, formatTaskBadge, taskSignature,
 } from '../src/helpers/kb.js';
 
 let n = 0;
@@ -88,5 +89,69 @@ const ins = parseInsightsPayload('{"counts":{"guides":4},"lint":{"broken":0},"qm
 eq(ins.counts.guides, 4, 'parseInsightsPayload counts');
 eq(ins.collections.kb, 10, 'parseInsightsPayload collections');
 eq(formatProviderStatus(ins.providers), 'Claude cd 12m · AGY ✓', 'formatProviderStatus');
+
+// Task Tracking v2 lifecycle normalization, badges, signatures & phantom filter
+const tPlan = normalizeTask({
+    session_id: 's-plan', agent: 'antigravity', status: 'active', phase: 'planning',
+    repo: 'sead', initial_prompt: 'Design task tracking v2 architecture', updated_at: '2026-12-18T23:00:00',
+});
+eq(tPlan.badge, { icon: '◎', label: 'Plan', tone: 'accent', active: true }, 'plan badge');
+eq(tPlan.title, 'Design task tracking v2 architecture', 'plan title uses initial_prompt');
+
+const tRun = normalizeTask({
+    session_id: 's-run', agent: 'antigravity', status: 'active', phase: 'running',
+    repos_touched: { NotchNux: 'dev', 'dev-setup-profile': 'main' },
+    initial_prompt: 'Implement task tracking v2', last_prompt: 'look',
+    plan_summary: '# Plan — Upgrade kb-hook',
+    steps: [
+        { title: 'Upgrade kb-hook', status: 'done' },
+        { title: 'Update NotchNux UI', status: 'in_progress' },
+        { title: 'Run tests', status: 'pending' },
+    ],
+    steps_done: 1, steps_total: 3, edited_count: 4, commit_count: 1,
+    artifacts: ['/tmp/plan.md'], notes_created: ['my-note'],
+    updated_at: '2026-12-18T23:05:00',
+});
+eq(tRun.badge, { icon: '●', label: 'Run 1/3', tone: 'green', active: true }, 'mid-running badge');
+eq(tRun.repoLabel, 'dev-setup-profile (main), NotchNux (dev)', 'repos_touched formatted');
+eq(tRun.title, 'Implement task tracking v2', 'trivial last_prompt ignored');
+eq(tRun.currentStep, 'Update NotchNux UI', 'currentStep tracks in_progress');
+eq(tRun.hasPlan, true, 'hasPlan true');
+eq(tRun.artifactsCount, 1, 'artifactsCount');
+eq(tRun.notesCount, 1, 'notesCount');
+
+const tDone = normalizeTask({
+    session_id: 's-done', agent: 'claude-code', status: 'done', phase: 'concluded',
+    summary: 'Implemented Task Tracking v2 across hooks and NotchNux',
+    edited_count: 5, commit_count: 2, updated_at: '2026-12-18T23:10:00',
+});
+eq(formatTaskBadge(tDone), { icon: '✓', label: 'Done', tone: 'muted', active: false }, 'done badge');
+eq(tDone.title, 'Implemented Task Tracking v2 across hooks and NotchNux', 'done prefers distilled summary');
+
+const tCancel = normalizeTask({
+    session_id: 's-cancel', agent: 'antigravity', status: 'canceled', phase: 'canceled',
+    edited_count: 1, updated_at: '2026-12-18T23:12:00',
+});
+eq(formatTaskBadge(tCancel), { icon: '✕', label: 'Canceled', tone: 'orange', active: false }, 'canceled badge');
+
+const tErr = normalizeTask({
+    session_id: 's-err', agent: 'antigravity', status: 'error', phase: 'error',
+    error_count: 2, edited_count: 1, updated_at: '2026-12-18T23:14:00',
+});
+eq(formatTaskBadge(tErr), { icon: '!', label: 'Error', tone: 'red', active: false }, 'error badge');
+
+ok(taskSignature([tPlan]) !== taskSignature([tRun]), 'taskSignature changes across states');
+const tRunProg = { ...tRun, stepsDone: 2, steps_done: 2 };
+ok(taskSignature([tRun]) !== taskSignature([tRunProg]), 'taskSignature changes on step progress');
+
+const stV2 = parseKbState({
+    tasksObj: {
+        's-plan': { session_id: 's-plan', status: 'active', phase: 'planning', edited_count: 0, updated_at: '2026-12-18T23:00:00' },
+        's-phantom': { session_id: 's-phantom', status: 'done', phase: 'concluded', edited_count: 0, commit_count: 0, updated_at: '2026-12-18T22:00:00' },
+        's-done': { session_id: 's-done', status: 'done', phase: 'concluded', edited_count: 3, commit_count: 1, updated_at: '2026-12-18T22:30:00' },
+    },
+});
+eq(stV2.counts.activeTasks, 1, 'parseKbState keeps active planning task');
+eq(stV2.tasks.map(x => x.session_id), ['s-plan', 's-done'], 'parseKbState filters phantom done task');
 
 print(`kb-check: ${n} checks passed`);

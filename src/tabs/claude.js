@@ -63,6 +63,7 @@ import {
     slugifyKb, formatQuickCaptureMarkdown, searchKbIndex, parseKbState,
     parseAskResponse, extractRepoNames, buildProcessArgs,
     parseInsightsPayload, formatProviderStatus,
+    normalizeTask, taskSignature,
 } from '../helpers/kb.js';
 import { readTextAsync } from '../helpers/productivity.js';
 import { fmt } from '../helpers/format.js';
@@ -169,7 +170,7 @@ const ClaudeFeatures = {
             agyConfig: { data: null, loading: false, at: 0 },
             kb: { sub: 'insights', query: '', indexMd: '', state: null, loading: false, at: 0,
                   vec: null, insights: null, chat: [], asking: false, searchRes: null, searching: false,
-                  maintBusy: false, embedLog: '', embedTimer: 0, showEmbedLog: false,
+                  maintBusy: false, embedLog: '', embedTimer: 0, tasksTimer: 0, showEmbedLog: false,
                   showDrawer: false, syncRepo: '', mode: 'search',
                   processSteps: { sync: true, analyze: true, guide: true, embed: true, lint: true },
                   armedDiscard: null, armedQmd: false, armedProcessAll: false,
@@ -195,6 +196,7 @@ const ClaudeFeatures = {
         this._closeClaudeServer();
         killAll(this._claude.procs);
         this._stopKbEmbedPoll();
+        this._stopKbTasksPoll();
         this._clearKbArmTimer();
         this._disarmClaudeRule();
         this._stopClaudeMonitor();
@@ -1355,8 +1357,12 @@ const ClaudeFeatures = {
         if (view === 'tokens')
             this._loadClaudeTokens();
         this._updateClaudeTokens(ui.tokens);
-        if (view === 'kb')
+        if (view === 'kb') {
             this._loadKbState(false);
+            this._startKbTasksPoll();
+        } else {
+            this._stopKbTasksPoll();
+        }
         this._updateKbView(ui.kb);
         // Load on open, and again when the live folders change (sessions
         // usually arrive after the view opens). Sessions reads the user's
@@ -2563,6 +2569,58 @@ const ClaudeFeatures = {
         }
     },
 
+    _stopKbTasksPoll() {
+        let kb = this._claude?.kb;
+        if (kb?.tasksTimer) {
+            GLib.Source.remove(kb.tasksTimer);
+            kb.tasksTimer = 0;
+        }
+    },
+
+    _pollKbTasksOnly() {
+        let kb = this._claude?.kb;
+        if (!kb || this._destroyed || !kb.state)
+            return;
+        let { cache } = this._kbPaths();
+        read(`${cache}/tasks.json`, this._claude.cancellable).then((tasksRaw) => {
+            if (this._destroyed || !this._claude?.kb?.state)
+                return;
+            let obj = {};
+            try { obj = JSON.parse(tasksRaw || '{}'); } catch (e) { return; }
+            let list = Object.values(obj && typeof obj === 'object' ? obj : {})
+                .filter(t => t && typeof t === 'object')
+                .map(normalizeTask)
+                .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+                .filter(t => t.status === 'active' || t.isSubstantial);
+            let nextTasks = list.slice(0, 15);
+            let nextActive = list.filter(t => t.status === 'active').length;
+            if (taskSignature(nextTasks) !== taskSignature(kb.state.tasks) || nextActive !== kb.state.counts.activeTasks) {
+                kb.state = {
+                    ...kb.state,
+                    counts: { ...kb.state.counts, activeTasks: nextActive },
+                    tasks: nextTasks,
+                };
+                if (this._activeTab === 'claude' && this._claudeView === 'kb')
+                    this._updateKbView(this._claudeUi?.kb);
+            }
+        }).catch(() => {});
+    },
+
+    _startKbTasksPoll() {
+        let kb = this._claude?.kb;
+        if (!kb || kb.tasksTimer)
+            return;
+        kb.tasksTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 3, () => {
+            if (this._destroyed || this._activeTab !== 'claude' || this._claudeView !== 'kb') {
+                if (this._claude?.kb)
+                    this._claude.kb.tasksTimer = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            this._pollKbTasksOnly();
+            return GLib.SOURCE_CONTINUE;
+        });
+    },
+
     _kbLogPath() {
         let j = `${HOME_DIR}/.cache/dev-kb/logs/job-latest.log`;
         return GLib.file_test(j, GLib.FileTest.EXISTS)
@@ -2958,7 +3016,7 @@ const ClaudeFeatures = {
         let sig = JSON.stringify([
             kb.sub, kb.mode, kb.query, kb.at, kb.asking, kb.searching, kb.searchRes,
             kb.chat, kb.vec, kb.insights, kb.processSteps, kb.armedDiscard,
-            kb.armedProcessAll, kb.armedForceEmbed, kb.armedQmd, st?.tasks?.length, st?.inbox,
+            kb.armedProcessAll, kb.armedForceEmbed, kb.armedQmd, taskSignature(st?.tasks), st?.inbox,
         ]);
         if (sig === ui.sig)
             return;
@@ -3106,20 +3164,53 @@ const ClaudeFeatures = {
                 ui.list.add_child(row);
             }
         } else if (kb.sub === 'tasks') {
+            let hdr = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-bottom: 6px;' });
+            hdr.add_child(text('AGENT TASKS', 'nook-card-eyebrow', { x_expand: true }));
+            let openActB = new St.Button({ style_class: 'nn-chip-subtle', label: 'Open Active', can_focus: true });
+            openActB.connect('clicked', () => this._openObsidianUri(obsidianOpenUri(KB_VAULT_NAME, 'tasks/active')));
+            let ym = new Date().toISOString().slice(0, 7);
+            let openArchB = new St.Button({ style_class: 'nn-chip-subtle', label: 'Archive', can_focus: true });
+            openArchB.connect('clicked', () => this._openObsidianUri(obsidianOpenUri(KB_VAULT_NAME, `tasks/archive/${ym}`)));
+            hdr.add_child(openActB);
+            hdr.add_child(openArchB);
+            ui.list.add_child(hdr);
+
             if (!st.tasks.length) {
                 ui.list.add_child(text('No agent tasks recorded yet.', 'nook-card-meta'));
                 return;
             }
-            for (let t of st.tasks.slice(0, 10)) {
-                let row = new St.Button({ style_class: 'nn-claude-row', x_expand: true, can_focus: true });
-                let box = new St.BoxLayout({ ...VERTICAL, x_expand: true });
-                let head = new St.BoxLayout({ x_expand: true });
-                let badge = t.status === 'active' ? '●' : '○';
-                head.add_child(text(`${badge} ${t.repo || t.domain || 'workspace'} (${t.agent || '?'})`, 'nn-claude-name', { x_expand: true }));
-                head.add_child(text(`E:${t.edited_count || 0} C:${t.commit_count || 0}`, 'nook-card-meta'));
+            const toneColor = (tone) => {
+                if (tone === 'accent') return accentHex();
+                if (tone === 'green') return SYS.green;
+                if (tone === 'orange') return SYS.orange;
+                if (tone === 'red') return SYS.red;
+                return 'rgba(255,255,255,0.55)';
+            };
+            for (let rawT of st.tasks.slice(0, 12)) {
+                let t = rawT.badge ? rawT : normalizeTask(rawT);
+                let row = new St.Button({ style_class: 'nn-claude-row', x_expand: true, can_focus: true,
+                    style: 'padding: 6px 8px; margin-bottom: 4px;' });
+                let box = new St.BoxLayout({ ...VERTICAL, x_expand: true, style: 'spacing: 2px;' });
+                let head = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px;' });
+                let badgeLbl = text(`${t.badge.icon} ${t.badge.label}`, 'nn-claude-name', {
+                    style: `color: ${toneColor(t.badge.tone)};`,
+                });
+                head.add_child(badgeLbl);
+                head.add_child(text(`${t.repoLabel} (${t.agent})`, 'nn-claude-name', { x_expand: true }));
+                let counters = `E:${t.editedCount} C:${t.commitCount}${t.errorCount ? ` !${t.errorCount}` : ''}`;
+                head.add_child(text(counters, 'nook-card-meta'));
                 box.add_child(head);
-                if (t.last_prompt)
-                    box.add_child(text(String(t.last_prompt).slice(0, 68), 'nook-card-meta'));
+                if (t.title)
+                    box.add_child(text(String(t.title).slice(0, 82), 'nook-card-meta'));
+                if (t.status === 'active' && (t.currentStep || t.focus))
+                    box.add_child(text(`→ ${String(t.currentStep || t.focus).slice(0, 72)}`, 'nook-card-meta',
+                        { style: `color: ${accentHex()}; opacity: 0.85;` }));
+                let extras = [];
+                if (t.hasPlan) extras.push('Plan');
+                if (t.artifactsCount > 0) extras.push(`${t.artifactsCount} art`);
+                if (t.notesCount > 0) extras.push(`${t.notesCount} KB`);
+                if (extras.length)
+                    box.add_child(text(extras.join(' · '), 'nook-card-meta', { style: 'opacity: 0.72;' }));
                 row.set_child(box);
                 row.connect('clicked', () => this._openObsidianUri(obsidianOpenUri(KB_VAULT_NAME, 'tasks/active')));
                 ui.list.add_child(row);
