@@ -2748,12 +2748,17 @@
 }
 .nn-claude-row {
     padding: 7px 10px;
-    border-radius: 12px;
+    border-radius: 10px;
+    border: 1px solid transparent;
     background-color: transparent;
-    transition: background-color 120ms ease-out;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
 }
 .nn-claude-row:hover {
     background-color: rgba(255, 255, 255, 0.06);
+}
+.nn-claude-row:focus {
+    border: 1px solid rgba(167, 191, 255, 0.55);
+    background-color: rgba(167, 191, 255, 0.12);
 }
 .nn-claude-row StBoxLayout {
     spacing: 10px;
@@ -2777,18 +2782,148 @@
 }
 /* Text buttons beside a row (":5432", "claude"), shaped like .nook-mini-btn. */
 .nn-dev-chip {
-    height: 30px;
+    height: 28px;
     padding: 0 10px;
-    border-radius: 999px;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
     font-size: 11px;
     font-feature-settings: "tnum";
-    color: rgba(255, 255, 255, 0.8);
+    color: rgba(255, 255, 255, 0.82);
     background-color: rgba(255, 255, 255, 0.06);
-    transition: background-color 150ms ease-out, color 150ms ease-out;
+    transition: background-color 150ms ease-out, color 150ms ease-out, border-color 150ms ease-out;
 }
 .nn-dev-chip:hover {
     color: #ffffff;
     background-color: rgba(255, 255, 255, 0.12);
+}
+.nn-dev-chip:focus {
+    border: 1px solid rgba(167, 191, 255, 0.55);
+    background-color: rgba(167, 191, 255, 0.12);
+}
+/* 3-tier button hierarchy */
+.nn-btn-primary {
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 9px;
+    border: 1px solid transparent;
+    font-size: 11px;
+    font-weight: bold;
+    color: #090c14;
+    background-color: #8aa8ff;
+    transition: background-color 130ms ease-out;
+}
+.nn-btn-primary:hover {
+    background-color: #a3bcff;
+}
+.nn-btn-primary:focus {
+    border: 1px solid #ffffff;
+}
+.nn-chip-subtle {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    font-size: 11px;
+    font-feature-settings: "tnum";
+    color: rgba(255, 255, 255, 0.85);
+    background-color: rgba(255, 255, 255, 0.06);
+    transition: background-color 130ms ease-out, border-color 130ms ease-out, color 130ms ease-out;
+}
+.nn-chip-subtle:hover {
+    color: #ffffff;
+    background-color: rgba(255, 255, 255, 0.11);
+    border-color: rgba(255, 255, 255, 0.18);
+}
+.nn-chip-subtle:focus {
+    border: 1px solid rgba(167, 191, 255, 0.55);
+    background-color: rgba(167, 191, 255, 0.12);
+}
+.nn-btn-danger {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 69, 58, 0.60);
+    font-size: 11px;
+    font-weight: bold;
+    color: #ff9c9c;
+    background-color: rgba(255, 69, 58, 0.22);
+    transition: background-color 130ms ease-out;
+}
+.nn-btn-danger:hover {
+    background-color: rgba(255, 69, 58, 0.30);
+}
+.nn-btn-danger-ghost {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.72);
+    background-color: transparent;
+    transition: background-color 130ms ease-out, border-color 130ms ease-out, color 130ms ease-out;
+}
+.nn-btn-danger-ghost:hover,
+.nn-btn-danger-ghost:focus {
+    color: #ff9c9c;
+    border-color: rgba(255, 69, 58, 0.50);
+    background-color: rgba(255, 69, 58, 0.16);
+}
+.nook-segment:focus {
+    border: 1px solid rgba(167, 191, 255, 0.55);
+    background-color: rgba(167, 191, 255, 0.12);
+}
+/* KB stat-tabs & actions drawer */
+.nn-kb-stat {
+    padding: 6px 8px;
+    border-radius: 10px;
+    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    transition: background-color 130ms ease-out, border-color 130ms ease-out;
+}
+.nn-kb-stat:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.14);
+}
+.nn-kb-stat:focus,
+.nn-kb-stat-active {
+    background-color: rgba(167, 191, 255, 0.14);
+    border-color: rgba(167, 191, 255, 0.45);
+}
+.nn-kb-drawer {
+    padding: 8px;
+    border-radius: 12px;
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    spacing: 6px;
+}
+/* Token Hero Split Bar */
+.nn-tok-bar {
+    height: 8px;
+    border-radius: 4px;
+    background-color: rgba(255, 255, 255, 0.08);
+}
+.nn-tok-bar-claude {
+    height: 8px;
+    border-radius: 4px;
+    background-color: #8aa8ff;
+}
+.nn-tok-bar-agy {
+    height: 8px;
+    border-radius: 4px;
+    background-color: #34d399;
+}
+/* Maint padded row */
+.nn-maint-row {
+    padding: 7px 10px;
+    border-radius: 10px;
+    spacing: 8px;
+    background-color: rgba(255, 255, 255, 0.03);
+    border: 1px solid transparent;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}
+.nn-maint-row:hover {
+    background-color: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.08);
 }
 .nn-claude-stats {
     font-size: 11px;
@@ -2805,7 +2940,10 @@
     font-feature-settings: "tnum";
 }
 
-/* ---------- Command bar (keyboard-opened notch) ---------- */
+/* ---------- Command sheet (dedicated virtual tab) ---------- */
+.nook-command-sheet {
+    spacing: 8px;
+}
 .nook-command-bar {
     spacing: 4px;
     margin-bottom: 12px;
@@ -2828,27 +2966,51 @@
 .nook-command-list {
     spacing: 2px;
     padding: 4px;
-    border-radius: 10px;
-    background-color: rgba(255, 255, 255, 0.05);
+    border-radius: 12px;
+    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.nook-command-group {
+    font-size: 10.5px;
+    font-weight: bold;
+    color: rgba(255, 255, 255, 0.42);
+    padding: 6px 8px 2px;
 }
 .nook-command-item {
-    padding: 6px 10px;
-    border-radius: 8px;
+    padding: 7px 10px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
 }
-.nook-command-item:hover,
+.nook-command-item:hover {
+    background-color: rgba(255, 255, 255, 0.07);
+}
+.nook-command-item:focus,
 .nook-command-item-active {
-    background-color: rgba(255, 255, 255, 0.12);
+    background-color: rgba(167, 191, 255, 0.12);
+    border: 1px solid rgba(167, 191, 255, 0.55);
 }
 .nook-command-key {
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
-    color: white;
+    color: #c8d6ff;
     margin-right: 10px;
-    min-width: 78px;
+    min-width: 68px;
+    font-feature-settings: "tnum";
 }
 .nook-command-desc {
     font-size: 12px;
-    color: rgba(255, 255, 255, 0.72);
+    color: rgba(255, 255, 255, 0.88);
+}
+.nook-command-sub {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.48);
+}
+.nook-command-footer {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.40);
+    padding-top: 6px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 .nn-bell-dot {
     width: 6px;

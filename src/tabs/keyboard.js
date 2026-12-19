@@ -11,7 +11,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import { logError } from '../helpers/log.js';
 import { TAB_DEFS } from '../helpers/config.js';
-import { parseCommand } from '../helpers/commands.js';
+import { parseCommand, suggestCommands } from '../helpers/commands.js';
 import { VERTICAL } from '../helpers/compat.js';
 
 // 0.1+0.2 -> 0.3, and never "-0".
@@ -78,13 +78,16 @@ const KeyboardFeatures = {
             this.collapse();
             return;
         }
-        // expand() shows and focuses the command bar when this is set.
+        // Dedicated Command Sheet owns its own virtual tab.
         this._commandBarWanted = true;
+        if (this._activeTab && this._activeTab !== 'command' && this._activeTab !== 'launcher')
+            this._lastTab = this._activeTab;
+        this._activeTab = 'command';
+        this._syncRail?.();
         try {
             this.expand();
         } catch (e) {
             this._commandBarWanted = false;
-            if (this._commandBar) this._commandBar.visible = false;
             throw e;
         }
         this._openedByKeyboard = true;
@@ -114,6 +117,8 @@ const KeyboardFeatures = {
             return Clutter.EVENT_STOP;
         }
         if (sym === Clutter.KEY_Tab || sym === Clutter.KEY_ISO_Left_Tab) {
+            if (this._activeTab === 'command' && this._focusIsTextField())
+                return Clutter.EVENT_PROPAGATE;
             let back = sym === Clutter.KEY_ISO_Left_Tab || (state & Clutter.ModifierType.SHIFT_MASK);
             let from = global.stage.get_key_focus();
             if (!from || !this._isDescendant(from))
@@ -139,88 +144,131 @@ const KeyboardFeatures = {
         return Clutter.EVENT_STOP;
     },
 
-    // ---- Command bar ----------------------------------------------------
+    // ---- Dedicated Command Sheet ----------------------------------------
 
-    _buildCommandBar() {
-        this._commandBar = new St.BoxLayout({
-            style_class: 'nook-command-bar', ...VERTICAL, x_expand: true, visible: false });
-        this._commandEntry = new St.Entry({
-            style_class: 'nook-command-entry', hint_text: 'Task, 25 (focus), =math, /command, or a tab',
-            can_focus: true, x_expand: true });
-        this._commandHint = new St.Label({ style_class: 'nook-command-hint', text: '' });
-        this._commandList = new St.BoxLayout({ style_class: 'nook-command-list', ...VERTICAL, x_expand: true, visible: false });
+    _toggleCommandSheet() {
+        if (this.isExpanded && this._activeTab === 'command') {
+            this._switchTab(this._lastTab || this._tabOrder[0]);
+            return;
+        }
+        this._commandBarWanted = true;
+        if (!this.isExpanded) {
+            if (this._activeTab && this._activeTab !== 'command' && this._activeTab !== 'launcher')
+                this._lastTab = this._activeTab;
+            this._activeTab = 'command';
+            this._syncRail?.();
+            this.expand();
+            this._openedByKeyboard = true;
+            return;
+        }
+        this._switchTab('command');
+    },
+
+    _renderCommandTab() {
+        let sheet = new St.BoxLayout({ style_class: 'notchnux-panel nook-command-sheet', ...VERTICAL, x_expand: true });
+        let entry = new St.Entry({
+            style_class: 'nook-input',
+            hint_text: 'Search commands, jump to tab, =math, 25m, or ?? ask dev-kb…',
+            can_focus: true,
+            x_expand: true,
+        });
+        let scroll = new St.ScrollView({ style_class: 'nn-claude-scroll', x_expand: true });
+        scroll.set_policy(St.PolicyType.NEVER, St.PolicyType.AUTOMATIC);
+        scroll.set_overlay_scrollbars(true);
+        let list = new St.BoxLayout({ style_class: 'nook-command-list', ...VERTICAL, x_expand: true });
+        scroll.set_child(list);
+        let footer = new St.Label({
+            style_class: 'nook-command-footer',
+            text: '↑↓ / Ctrl+N,P Move  ·  ↵ Run  ·  Tab Complete  ·  Esc Clear/Close  ·  = Math  ·  ?? Ask',
+        });
+
+        sheet.add_child(entry);
+        sheet.add_child(scroll);
+        sheet.add_child(footer);
+
         this._commandItems = [];
         this._commandIdx = 0;
-        this._commandBar.add_child(this._commandEntry);
-        this._commandBar.add_child(this._commandHint);
-        this._commandBar.add_child(this._commandList);
+        this._commandUi = { entry, list, scroll, footer };
+        this._commandEntry = entry;
+        this._commandList = list;
 
-        let text = this._commandEntry.clutter_text;
-        text.connect('text-changed', () => this._updateCommandHint());
+        let text = entry.clutter_text;
+        text.connect('text-changed', () => this._updateCommandSheet());
         text.connect('activate', () => this._submitCommand());
-        // Connected before _makeTypable so Esc collapses (which releases the
-        // grab) instead of only releasing it; EVENT_STOP skips _makeTypable's.
+        // Connected before _makeTypable so Tab and two-stage Esc stay in the sheet.
         text.connect('key-press-event', (a, ev) => {
             let sym = ev.get_key_symbol();
+            let state = ev.get_state();
+            let ctrl = Boolean(state & Clutter.ModifierType.CONTROL_MASK);
             if (sym === Clutter.KEY_Escape) {
+                if (entry.get_text().length > 0) {
+                    entry.set_text('');
+                    this._commandIdx = 0;
+                    this._updateCommandSheet();
+                    return Clutter.EVENT_STOP;
+                }
                 this.collapse();
                 return Clutter.EVENT_STOP;
             }
-            if (this._commandList?.visible && this._commandItems.length) {
-                if (sym === Clutter.KEY_Down) {
+            if (this._commandItems.length) {
+                if (sym === Clutter.KEY_Down || (ctrl && (sym === Clutter.KEY_n || sym === Clutter.KEY_N))) {
                     this._commandIdx = (this._commandIdx + 1) % this._commandItems.length;
                     this._renderCommandList();
                     return Clutter.EVENT_STOP;
                 }
-                if (sym === Clutter.KEY_Up) {
+                if (sym === Clutter.KEY_Up || (ctrl && (sym === Clutter.KEY_p || sym === Clutter.KEY_P))) {
                     this._commandIdx = (this._commandIdx - 1 + this._commandItems.length) % this._commandItems.length;
                     this._renderCommandList();
+                    return Clutter.EVENT_STOP;
+                }
+                if (sym === Clutter.KEY_Tab || sym === Clutter.KEY_ISO_Left_Tab) {
+                    let cur = this._commandItems[this._commandIdx];
+                    if (cur) {
+                        let fill = cur.prefill ?? (cur.kind === 'tab' ? cur.id : (cur.key ? `${cur.key}` : ''));
+                        if (fill) {
+                            entry.set_text(fill);
+                            entry.clutter_text.set_cursor_position(-1);
+                            this._updateCommandSheet();
+                        }
+                    }
                     return Clutter.EVENT_STOP;
                 }
             }
             return Clutter.EVENT_PROPAGATE;
         });
-        this._makeTypable(this._commandEntry);
-        return this._commandBar;
+        this._makeTypable(entry);
+        this._mount(sheet);
+        this._updateCommandSheet();
+        entry.clutter_text.grab_key_focus();
     },
 
-    // Called from expand(): show the bar only for keyboard opens.
-    _syncCommandBar() {
-        if (!this._commandBar)
+    _focusCommandSheet() {
+        let ui = this._commandUi;
+        if (!ui)
             return;
-        let on = !!this._commandBarWanted;
-        this._commandBar.visible = on;
-        if (!on)
-            return;
-        this._commandEntry.set_text('');
-        this._updateCommandHint();
-        this._commandEntry.clutter_text.grab_key_focus();
+        ui.entry.set_text('');
+        this._commandIdx = 0;
+        this._updateCommandSheet();
+        ui.entry.clutter_text.grab_key_focus();
+        if (this.isExpanded && !this._isExpanding && !this._presenting)
+            this._resizeToContent?.();
     },
 
     _commandTabs() {
         return TAB_DEFS.filter(t => this._tabOrder.includes(t.id));
     },
 
-    _updateCommandHint() {
-        if (!this._commandHint)
+    _updateCommandSheet() {
+        let ui = this._commandUi;
+        if (!ui)
             return;
-        let cmd = parseCommand(this._commandEntry.get_text(), this._commandTabs());
-        if ((cmd.kind === 'help' || cmd.kind === 'search') && cmd.matches?.length) {
-            this._commandItems = cmd.matches.slice(0, 5);
+        let items = suggestCommands(ui.entry.get_text(), this._commandTabs());
+        this._commandItems = items;
+        if (this._commandIdx >= items.length)
             this._commandIdx = 0;
-            this._commandHint.visible = false;
-            this._commandList.visible = true;
-            this._renderCommandList();
-        } else {
-            this._commandItems = [];
-            this._commandIdx = 0;
-            if (this._commandList) {
-                this._commandList.visible = false;
-                this._commandList.destroy_all_children();
-            }
-            this._commandHint.visible = true;
-            this._commandHint.text = this._previewCommand(cmd);
-        }
+        this._renderCommandList();
+        if (this.isExpanded && !this._isExpanding && !this._presenting)
+            this._resizeToContent?.();
     },
 
     _renderCommandList() {
@@ -228,7 +276,16 @@ const KeyboardFeatures = {
         if (!list)
             return;
         list.destroy_all_children();
+        if (!this._commandItems.length) {
+            list.add_child(new St.Label({ text: 'No matching commands.', style_class: 'nook-command-hint' }));
+            return;
+        }
+        let lastGroup = '';
         this._commandItems.forEach((m, i) => {
+            if (m.group && m.group !== lastGroup) {
+                lastGroup = m.group;
+                list.add_child(new St.Label({ text: m.group.toUpperCase(), style_class: 'nook-command-group' }));
+            }
             let active = i === this._commandIdx;
             let btn = new St.Button({
                 style_class: active ? 'nook-command-item nook-command-item-active' : 'nook-command-item',
@@ -236,10 +293,13 @@ const KeyboardFeatures = {
                 x_expand: true,
             });
             let row = new St.BoxLayout({ x_expand: true });
-            let key = m.kind === 'tab' ? m.id : `/${m.id}`;
-            let desc = m.kind === 'tab' ? `Open ${m.label}` : m.label;
+            let key = m.key ?? (m.kind === 'tab' ? m.id : `/${m.id}`);
+            let col = new St.BoxLayout({ ...VERTICAL, x_expand: true });
+            col.add_child(new St.Label({ text: m.label, style_class: 'nook-command-desc' }));
+            if (m.desc)
+                col.add_child(new St.Label({ text: m.desc, style_class: 'nook-command-sub' }));
+            row.add_child(col);
             row.add_child(new St.Label({ text: key, style_class: 'nook-command-key', y_align: Clutter.ActorAlign.CENTER }));
-            row.add_child(new St.Label({ text: desc, style_class: 'nook-command-desc', x_expand: true, y_align: Clutter.ActorAlign.CENTER }));
             btn.set_child(row);
             btn.connect('clicked', () => {
                 this._commandIdx = i;
@@ -273,14 +333,22 @@ const KeyboardFeatures = {
         }
     },
 
-    // Enter in the command entry.
+    // Enter in the command sheet entry.
     _submitCommand() {
+        let picked = this._commandItems?.[this._commandIdx] ?? null;
+        if (picked?.kind === 'template' && this._commandEntry) {
+            this._commandEntry.set_text(picked.prefill || '');
+            this._commandEntry.clutter_text.set_cursor_position(-1);
+            this._updateCommandSheet();
+            return;
+        }
         let cmd = null;
-        if (this._commandList?.visible && this._commandItems[this._commandIdx]) {
-            let m = this._commandItems[this._commandIdx];
-            cmd = m.kind === 'tab' ? { kind: 'tab', id: m.id } : m;
-        } else {
-            cmd = parseCommand(this._commandEntry.get_text(), this._commandTabs());
+        if (picked?.kind === 'preview')
+            cmd = picked.cmd;
+        else if (picked)
+            cmd = picked.kind === 'tab' ? { kind: 'tab', id: picked.id } : picked;
+        else {
+            cmd = parseCommand(this._commandEntry?.get_text() ?? '', this._commandTabs());
             if (cmd.kind === 'search' && cmd.matches.length)
                 cmd = cmd.matches[0].kind === 'tab' ? { kind: 'tab', id: cmd.matches[0].id } : cmd.matches[0];
         }

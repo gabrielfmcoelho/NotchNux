@@ -54,10 +54,10 @@ const DevFeatures = {
             tracker: new CrashTracker(),
             watch: null, restarts: 0, restartId: 0, debounceId: 0,
             tabOpen: false,
-            containers: { list: null, error: '', loading: false, at: 0 },
+            containers: { list: null, error: '', loading: false, at: 0, showStopped: false },
             ports: { list: null, error: '', loading: false, at: 0 },
-            projects: { list: null, status: new Map(), error: '', loading: false, at: 0, gen: 0 },
-            maint: { data: null, error: '', loading: false, at: 0, armed: null, running: null, note: '' },
+            projects: { list: null, status: new Map(), error: '', loading: false, at: 0, gen: 0, filter: '' },
+            maint: { data: null, error: '', loading: false, at: 0, armed: null, armTimer: 0, running: null, note: '', showAdmin: false },
             updateId: 0, portsId: 0,
             busy: new Set(),       // container names with an action running
         };
@@ -72,6 +72,10 @@ const DevFeatures = {
             if (d[id])
                 GLib.Source.remove(d[id]);
             d[id] = 0;
+        }
+        if (d.maint?.armTimer) {
+            GLib.Source.remove(d.maint.armTimer);
+            d.maint.armTimer = 0;
         }
         killAll(d.procs);
     },
@@ -163,14 +167,46 @@ const DevFeatures = {
             let head = new St.BoxLayout({ style_class: 'nn-claude-head', x_expand: true });
             let meta = text('', 'nook-card-meta', { x_expand: true });
             head.add_child(meta);
+            let stoppedBtn = null;
+            if (id === 'containers') {
+                stoppedBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Show stopped', can_focus: true,
+                    visible: false, y_align: Clutter.ActorAlign.CENTER });
+                stoppedBtn.connect('clicked', () => {
+                    this._dev.containers.showStopped = !this._dev.containers.showStopped;
+                    this._updateDevTab();
+                });
+                head.add_child(stoppedBtn);
+            }
             let refresh = iconBtn('view-refresh-symbolic', 'nook-mini-btn', () => this._loadDevView(id, true), 'Refresh');
             head.add_child(refresh);
             view.add_child(head);
+            let filterEntry = null;
+            if (id === 'projects') {
+                filterEntry = new St.Entry({
+                    style_class: 'nook-input nook-input-compact',
+                    hint_text: 'Filter repositories…',
+                    can_focus: true,
+                    x_expand: true,
+                    visible: false,
+                    style: 'margin-bottom: 6px;',
+                });
+                this._makeTypable?.(filterEntry);
+                filterEntry.clutter_text.connect('text-changed', () => {
+                    this._dev.projects.filter = filterEntry.get_text();
+                    this._updateProjects(ui.projects);
+                });
+                view.add_child(filterEntry);
+            }
+            let noteLabel = null;
+            if (id === 'maint') {
+                noteLabel = text('', 'nook-card-meta', { visible: false, style: 'margin-bottom: 4px; color: #a3bcff;' });
+                view.add_child(noteLabel);
+            }
             let list = new St.BoxLayout({ style_class: 'nn-claude-list', ...VERTICAL, x_expand: true });
             view.add_child(scrolled(list));
             panel.add_child(view);
             views[id] = view;
-            ui[id] = { meta, list, sig: null };
+            ui[id] = { meta, list, sig: null, stoppedBtn, filterEntry, noteLabel };
         }
         this._mount(panel);
         this._devUi = ui;
@@ -278,16 +314,22 @@ const DevFeatures = {
     _updateContainers(ui) {
         let d = this._dev;
         let st = d.containers;
-        let shown = st.list ? visibleContainers(st.list) : [];
-        let sig = JSON.stringify([st.error, st.list === null,
+        let active = st.list ? visibleContainers(st.list) : [];
+        let stoppedCount = st.list ? Math.max(0, st.list.length - active.length) : 0;
+        let shown = (st.list && st.showStopped) ? st.list : active;
+        if (ui.stoppedBtn) {
+            ui.stoppedBtn.visible = stoppedCount > 0;
+            ui.stoppedBtn.set_label(st.showStopped ? 'Hide stopped' : `Show stopped (${stoppedCount})`);
+        }
+        let sig = JSON.stringify([st.error, st.list === null, st.showStopped,
             shown.map(c => [c.id, c.state, c.status, c.ports, d.busy.has(c.name)])]);
         if (sig === ui.sig)
             return;
         ui.sig = sig;
-        let running = shown.filter(c => c.state === 'running').length;
-        let trouble = shown.length - running;
+        let running = active.filter(c => c.state === 'running').length;
+        let trouble = active.length - running;
         ui.meta.set_text(st.list === null ? '' : [`${running} running`, trouble && `${trouble} need a look`,
-            `${st.list.length - shown.length} stopped`].filter(Boolean).join(' · '));
+            stoppedCount && `${stoppedCount} stopped`].filter(Boolean).join(' · '));
         ui.list.destroy_all_children();
         if (st.error || (st.list && !shown.length) || st.list === null) {
             ui.list.add_child(this._devEmpty('system-run-symbolic',
@@ -331,8 +373,8 @@ const DevFeatures = {
         btn.connect('clicked', () => this._openTerminal(null, [d.docker, 'logs', '-f', '--tail', '200', c.name], { hold: true }));
         addPressFeedback(btn);
         line.add_child(btn);
-        for (let p of c.state === 'running' ? c.ports.slice(0, 2) : []) {
-            let chip = new St.Button({ style_class: 'nn-dev-chip', label: `:${p.port}`, can_focus: true,
+        for (let p of c.state === 'running' ? c.ports.slice(0, 1) : []) {
+            let chip = new St.Button({ style_class: 'nn-chip-subtle', label: `:${p.port}`, can_focus: true,
                 y_align: Clutter.ActorAlign.CENTER, accessible_name: `Open http://localhost:${p.port}` });
             chip.connect('clicked', () => this._openUrl(`http://localhost:${p.port}`));
             line.add_child(chip);
@@ -468,10 +510,14 @@ const DevFeatures = {
         ui.sig = sig;
         let data = st.data;
         let failedCount = data ? data.failedSystem.length + data.failedUser.length : 0;
-        ui.meta.set_text(st.note || st.error || (!data ? 'Scanning…'
+        ui.meta.set_text(st.error || (!data ? 'Scanning…'
             : [failedCount ? `${failedCount} failed unit(s)` : 'Systemd healthy',
                 data.stoppedContainers ? `${data.stoppedContainers} stopped` : null,
                 data.journalSize ? `journal ${data.journalSize}` : null].filter(Boolean).join(' · ')));
+        if (ui.noteLabel) {
+            ui.noteLabel.visible = Boolean(st.note);
+            ui.noteLabel.set_text(st.note || '');
+        }
 
         ui.list.destroy_all_children();
         if (st.error && !data) {
@@ -489,7 +535,7 @@ const DevFeatures = {
         ui.list.add_child(text('SYSTEMD & EXTENSION', 'nook-card-eyebrow nn-claude-group'));
         let units = [...data.failedSystem, ...data.failedUser];
         if (!units.length) {
-            let okRow = new St.BoxLayout({ style_class: 'nn-claude-session', x_expand: true });
+            let okRow = new St.BoxLayout({ style_class: 'nn-maint-row', x_expand: true });
             okRow.add_child(dot(SYS.green));
             let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
             col.add_child(text('All systemd units healthy', 'nn-claude-name'));
@@ -497,13 +543,13 @@ const DevFeatures = {
             ui.list.add_child(okRow);
         } else {
             for (let u of units) {
-                let row = new St.BoxLayout({ style_class: 'nn-claude-session', x_expand: true });
+                let row = new St.BoxLayout({ style_class: 'nn-maint-row', x_expand: true });
                 row.add_child(dot(SYS.red));
                 let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
                 col.add_child(text(u.unit, 'nn-claude-name'));
                 col.add_child(text(`${u.scope} · ${u.sub}${u.description ? ` · ${u.description}` : ''}`, 'nook-card-meta'));
                 row.add_child(col);
-                let logsBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Logs', can_focus: true,
+                let logsBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Logs', can_focus: true,
                     y_align: Clutter.ActorAlign.CENTER, accessible_name: `Logs for ${u.unit}` });
                 let cmd = u.scope === 'user'
                     ? ['journalctl', '--user', '-u', u.unit, '-n', '60', '--no-pager']
@@ -514,7 +560,7 @@ const DevFeatures = {
             }
         }
         {
-            let extRow = new St.BoxLayout({ style_class: 'nn-claude-session', x_expand: true });
+            let extRow = new St.BoxLayout({ style_class: 'nn-maint-row', x_expand: true });
             extRow.add_child(dot(data.repoBehind ? SYS.orange : SYS.green));
             let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
             col.add_child(text('NotchNux', 'nn-claude-name'));
@@ -523,7 +569,7 @@ const DevFeatures = {
                 : 'Pull from remote & reinstall';
             col.add_child(text(cmt, 'nook-card-meta'));
             extRow.add_child(col);
-            let btn = new St.Button({ style_class: 'nn-dev-chip', label: 'Update & Reinstall', can_focus: true,
+            let btn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Update', can_focus: true,
                 y_align: Clutter.ActorAlign.CENTER });
             btn.connect('clicked', () => this._reinstallNotchNux?.());
             extRow.add_child(btn);
@@ -542,7 +588,7 @@ const DevFeatures = {
             return '';
         };
         for (let r of MAINT_ROUTINES) {
-            let row = new St.BoxLayout({ style_class: 'nn-claude-session', x_expand: true });
+            let row = new St.BoxLayout({ style_class: 'nn-maint-row', x_expand: true });
             let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
             col.add_child(text(r.label, 'nn-claude-name'));
             let info = detailOf(r.id);
@@ -551,8 +597,8 @@ const DevFeatures = {
             let isRunning = st.running === r.id;
             let armed = st.armed === r.id;
             let btn = new St.Button({
-                style_class: 'nn-dev-chip',
-                label: isRunning ? '…' : armed ? 'Confirm' : 'Run',
+                style_class: armed ? 'nn-btn-danger' : 'nn-chip-subtle',
+                label: isRunning ? '…' : armed ? 'Confirm?' : 'Run',
                 can_focus: true,
                 reactive: !st.running,
                 y_align: Clutter.ActorAlign.CENTER,
@@ -560,28 +606,55 @@ const DevFeatures = {
             btn.connect('clicked', () => {
                 if (r.confirm && !armed) {
                     st.armed = r.id;
+                    if (st.armTimer) GLib.Source.remove(st.armTimer);
+                    st.armTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 3000, () => {
+                        st.armTimer = 0;
+                        if (st.armed === r.id) {
+                            st.armed = null;
+                            if (!this._destroyed) this._updateDevTab();
+                        }
+                        return GLib.SOURCE_REMOVE;
+                    });
                     this._updateDevTab();
                     return;
                 }
+                if (st.armTimer) {
+                    GLib.Source.remove(st.armTimer);
+                    st.armTimer = 0;
+                }
+                st.armed = null;
                 this._runMaintRoutine(r.id);
             });
             row.add_child(btn);
             ui.list.add_child(row);
         }
 
-        // ---- Admin & dev-setup scripts ----
-        ui.list.add_child(text('ADMIN & SCRIPTS', 'nook-card-eyebrow nn-claude-group'));
-        for (let a of buildAdminCommands(data)) {
-            let row = new St.BoxLayout({ style_class: 'nn-claude-session', x_expand: true });
-            let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
-            col.add_child(text(a.label, 'nn-claude-name'));
-            col.add_child(text(a.desc, 'nook-card-meta'));
-            row.add_child(col);
-            let btn = new St.Button({ style_class: 'nn-dev-chip', label: 'Terminal', can_focus: true,
-                y_align: Clutter.ActorAlign.CENTER });
-            btn.connect('clicked', () => this._openTerminal(a.dir, a.cmd, { hold: true }));
-            row.add_child(btn);
-            ui.list.add_child(row);
+        // ---- Collapsible Admin & dev-setup scripts ----
+        let adminCmds = buildAdminCommands(data);
+        let adminToggle = new St.Button({ style_class: 'nn-claude-row', x_expand: true, can_focus: true,
+            style: 'margin-top: 4px;' });
+        let atRow = new St.BoxLayout({ x_expand: true });
+        atRow.add_child(text(`ADMIN & SCRIPTS (${adminCmds.length})`, 'nook-card-eyebrow', { x_expand: true }));
+        atRow.add_child(text(st.showAdmin ? '▾' : '▸', 'nook-card-meta'));
+        adminToggle.set_child(atRow);
+        adminToggle.connect('clicked', () => {
+            st.showAdmin = !st.showAdmin;
+            this._updateDevTab();
+        });
+        ui.list.add_child(adminToggle);
+        if (st.showAdmin) {
+            for (let a of adminCmds) {
+                let row = new St.BoxLayout({ style_class: 'nn-maint-row', x_expand: true });
+                let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style_class: 'nn-claude-col' });
+                col.add_child(text(a.label, 'nn-claude-name'));
+                col.add_child(text(a.desc, 'nook-card-meta'));
+                row.add_child(col);
+                let btn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Terminal', can_focus: true,
+                    y_align: Clutter.ActorAlign.CENTER });
+                btn.connect('clicked', () => this._openTerminal(a.dir, a.cmd, { hold: true }));
+                row.add_child(btn);
+                ui.list.add_child(row);
+            }
         }
         this._resizeDevTab();
     },
@@ -651,8 +724,11 @@ const DevFeatures = {
         if (where)
             col.add_child(text(where, 'nook-card-meta'));
         row.add_child(col);
-        row.add_child(text(r.local ? 'local' : 'network', 'nn-claude-state',
-            { style: `color: ${r.local ? 'rgba(255, 255, 255, 0.5)' : SYS.orange};` }));
+        let scopeLbl = text(r.local ? 'local' : 'network', 'nn-claude-state',
+            { style: `color: ${r.local ? 'rgba(255, 255, 255, 0.45)' : SYS.orange};` });
+        if (r.local)
+            scopeLbl.opacity = 155;
+        row.add_child(scopeLbl);
         btn.set_child(row);
         btn.connect('clicked', () => this._openUrl(`http://localhost:${r.port}`));
         addPressFeedback(btn);
@@ -773,14 +849,19 @@ const DevFeatures = {
     _updateProjects(ui) {
         let st = this._dev.projects;
         let roots = this._config.devProjectRoots;
-        let shown = (st.list ?? []).slice(0, PROJECTS_SHOWN);
-        let sig = JSON.stringify([roots, st.list === null, st.list?.length, shown.map(r => [r.path, st.status.get(r.path)])]);
+        let all = st.list ?? [];
+        if (ui.filterEntry)
+            ui.filterEntry.visible = all.length > 6;
+        let q = String(st.filter || '').trim().toLowerCase();
+        let filtered = q ? all.filter(r => `${r.name} ${r.rel}`.toLowerCase().includes(q)) : all;
+        let shown = filtered.slice(0, PROJECTS_SHOWN);
+        let sig = JSON.stringify([roots, st.list === null, all.length, q, shown.map(r => [r.path, st.status.get(r.path)])]);
         if (sig === ui.sig)
             return;
         ui.sig = sig;
-        let more = (st.list?.length ?? 0) - shown.length;
+        let more = filtered.length - shown.length;
         ui.meta.set_text(!roots.length || st.list === null ? ''
-            : [`${st.list.length} ${st.list.length === 1 ? 'repo' : 'repos'}, latest first`, more > 0 && `${more} older not shown`]
+            : [`${filtered.length}${q ? `/${all.length}` : ''} ${filtered.length === 1 ? 'repo' : 'repos'}, latest first`, more > 0 && `${more} older not shown`]
                 .filter(Boolean).join(' · '));
         ui.list.destroy_all_children();
         if (!roots.length) {

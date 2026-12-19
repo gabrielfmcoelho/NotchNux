@@ -88,7 +88,8 @@ const REQUEST_MAX_AGE_US = (HOOK_TIMEOUT_S - SWEEP_S - 5) * 1e6;
 // A click this soon after a banner (re)appears is the tail of a double-click
 // meant for the one before it.
 const CLICK_GUARD_US = 500 * 1000;
-const CLAUDE_VIEWS = [['sessions', 'Sessions'], ['tokens', 'Tokens'], ['kb', 'KB'], ['mcp', 'MCP'], ['rules', 'Rules'], ['plugins', 'Plugins']];
+const CLAUDE_VIEWS = [['sessions', 'Sessions'], ['kb', 'KB'], ['tokens', 'Tokens'], ['setup', 'Setup']];
+const SETUP_SUBVIEWS = [['mcp', 'MCP'], ['rules', 'Rules'], ['plugins', 'Plugins']];
 const OVERRIDE_TEXT = { 'name-only': 'name only', 'user-invocable-only': 'only when you ask' };
 const OVERRIDE_COLOR = { on: SYS.green, off: SYS.red };
 const SCOPE_TEXT = { local: 'local', project: 'project' };
@@ -167,7 +168,9 @@ const ClaudeFeatures = {
             agyConfig: { data: null, loading: false, at: 0 },
             kb: { sub: 'tasks', query: '', indexMd: '', state: null, loading: false, at: 0,
                   vec: null, chat: [], asking: false, searchRes: null, searching: false,
-                  maintBusy: false, embedLog: '', embedTimer: 0, showEmbedLog: false },
+                  maintBusy: false, embedLog: '', embedTimer: 0, showEmbedLog: false,
+                  showDrawer: false, syncRepo: '', mode: 'search', armedDiscard: null,
+                  armedQmd: false, armTimer: 0 },
             // seq: newest load wins; key: the live folders a load covered.
             rules: { files: [], loaded: false, loading: false, seq: 0, key: null, error: '', armed: null },
             extras: { plugins: null, skills: [], overrides: [], loaded: false, loading: false, seq: 0, pseq: 0, key: null,
@@ -189,6 +192,7 @@ const ClaudeFeatures = {
         this._closeClaudeServer();
         killAll(this._claude.procs);
         this._stopKbEmbedPoll();
+        this._clearKbArmTimer();
         this._disarmClaudeRule();
         this._stopClaudeMonitor();
     },
@@ -848,7 +852,10 @@ const ClaudeFeatures = {
         let editBtn = new St.Button({ style_class: 'nook-mini-btn', can_focus: true, visible: false,
             y_align: Clutter.ActorAlign.CENTER });
         editBtn.set_child(new St.Icon({ icon_size: 16 }));
-        editBtn.connect('clicked', () => this._openInEditor([CLAUDE_DIR, VIEW_FILE[this._claudeView]]));
+        editBtn.connect('clicked', () => {
+            let key = this._claudeView === 'setup' ? (this._claudeSetupSub ?? 'mcp') : this._claudeView;
+            this._openInEditor([CLAUDE_DIR, VIEW_FILE[key]]);
+        });
         addPressFeedback(editBtn);
         top.add_child(editBtn);
         panel.add_child(top);
@@ -856,15 +863,18 @@ const ClaudeFeatures = {
         // ---- Sessions ----
         let sessionsView = new St.BoxLayout({ ...VERTICAL, x_expand: true });
         let usageCard = new St.BoxLayout({ style_class: 'nn-cc-card nn-cc-list', ...VERTICAL, x_expand: true });
-        usageCard.add_child(text('USAGE', 'nook-card-eyebrow'));
+        let usageHead = new St.BoxLayout({ x_expand: true });
+        usageHead.add_child(text('USAGE', 'nook-card-eyebrow', { x_expand: true }));
+        let rcBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'RC: Off', can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Toggle Remote Control for new sessions' });
+        rcBtn.connect('clicked', () => this._toggleClaudeRemote());
+        usageHead.add_child(rcBtn);
+        usageCard.add_child(usageHead);
         let five = this._ccMeter(usageCard, '5-hour');
         let week = this._ccMeter(usageCard, 'Weekly');
         let resets = text('', 'nook-card-meta nn-claude-resets');
         usageCard.add_child(resets);
         sessionsView.add_child(usageCard);
-        let rcBox = new St.BoxLayout({ style_class: 'nn-cc-list', ...VERTICAL, x_expand: true });
-        let rc = this._ccRow(rcBox, 'Remote Control for new sessions', () => this._toggleClaudeRemote());
-        sessionsView.add_child(rcBox);
         let pendingBox = new St.BoxLayout({ ...VERTICAL, x_expand: true, visible: false });
         sessionsView.add_child(pendingBox);
         let list = new St.BoxLayout({ style_class: 'nn-claude-list', ...VERTICAL, x_expand: true });
@@ -895,50 +905,16 @@ const ClaudeFeatures = {
         tokensView.add_child(scrolled(tokensList));
         panel.add_child(tokensView);
 
-        // ---- Knowledge Base (dev-kb + QMD) ----
+        // ---- Knowledge Base (dev-kb + QMD) — calm 2-row redesign ----
         let kbView = new St.BoxLayout({ ...VERTICAL, x_expand: true });
-        let kbTop = new St.BoxLayout({ style_class: 'nn-claude-head', x_expand: true, style: 'spacing: 6px;' });
-        let kbQmdBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'QMD …', can_focus: true,
-            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Restart qmd-mcp.service' });
-        kbQmdBtn.connect('clicked', () => this._restartKbQmd());
-        kbTop.add_child(kbQmdBtn);
-        let kbDistLabel = text('', 'nook-card-meta', { x_expand: true });
-        kbTop.add_child(kbDistLabel);
-        let kbGraphBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Graph', can_focus: true,
-            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Open Obsidian Graph View' });
-        kbGraphBtn.connect('clicked', () => this._openKbGraph());
-        kbTop.add_child(kbGraphBtn);
-        let kbDailyBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Daily', can_focus: true,
-            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Open today daily log in Obsidian' });
-        kbDailyBtn.connect('clicked', () => this._openKbDaily());
-        kbTop.add_child(kbDailyBtn);
-        let kbLintBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Lint', can_focus: true,
-            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Run kb-lint' });
-        kbLintBtn.connect('clicked', () => this._runKbLint());
-        kbTop.add_child(kbLintBtn);
-        kbTop.add_child(iconBtn('view-refresh-symbolic', 'nook-mini-btn', () => this._loadKbState(true), 'Refresh KB'));
-        kbView.add_child(kbTop);
 
-        let kbKpiRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-bottom: 6px;' });
-        let kbKpis = {};
-        for (let [kid, klabel] of [['activeTasks', 'Tasks'], ['inbox', 'Inbox'], ['openQuestions', 'Questions'], ['stale', 'Stale']]) {
-            let chip = new St.BoxLayout({ style_class: 'nn-cc-card', ...VERTICAL, x_expand: true,
-                style: 'padding: 6px 8px; min-width: 0;' });
-            let val = text('0', 'nn-claude-name', { x_align: Clutter.ActorAlign.CENTER });
-            let lbl = text(klabel, 'nook-card-meta', { x_align: Clutter.ActorAlign.CENTER });
-            chip.add_child(val);
-            chip.add_child(lbl);
-            kbKpiRow.add_child(chip);
-            kbKpis[kid] = val;
-        }
-        kbView.add_child(kbKpiRow);
-
+        // Row 1: unified Search/Ask bar + Mode toggle + Clear + Actions drawer + Refresh
         let kbSearchRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-bottom: 6px;' });
         let kbEntry = new St.Entry({ hint_text: 'Search dev-kb (Enter = agentic search)…', can_focus: true,
             x_expand: true, style_class: 'nook-input nook-input-compact' });
         this._makeTypable(kbEntry);
         kbEntry.clutter_text.connect('text-changed', () => {
-            if (this._claude.kb.sub === 'ask')
+            if (this._claude.kb.mode === 'ask')
                 return;
             this._claude.kb.query = kbEntry.get_text();
             if (this._claude.kb.query.trim())
@@ -947,7 +923,7 @@ const ClaudeFeatures = {
         });
         kbEntry.clutter_text.connect('activate', () => {
             let q = kbEntry.get_text().trim();
-            if (this._claude.kb.sub === 'ask') {
+            if (this._claude.kb.mode === 'ask') {
                 if (q) {
                     kbEntry.set_text('');
                     this._askKb(q);
@@ -958,7 +934,22 @@ const ClaudeFeatures = {
                 this._searchKbAgentic(q);
         });
         kbSearchRow.add_child(kbEntry);
-        let kbClearBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Clear', can_focus: true,
+
+        let kbModeBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Search', can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Switch between Search and Ask mode' });
+        kbModeBtn.connect('clicked', () => {
+            let kb = this._claude.kb;
+            kb.mode = kb.mode === 'ask' ? 'search' : 'ask';
+            kb.sub = kb.mode === 'ask' ? 'ask' : 'search';
+            kbEntry.set_hint_text(kb.mode === 'ask'
+                ? 'Ask dev-kb (Enter = Claude / AGY agent)…'
+                : 'Search dev-kb (Enter = agentic search)…');
+            this._updateKbView(this._claudeUi?.kb);
+            this._resizeClaudeTab();
+        });
+        kbSearchRow.add_child(kbModeBtn);
+
+        let kbClearBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Clear', can_focus: true,
             visible: false, y_align: Clutter.ActorAlign.CENTER });
         kbClearBtn.connect('clicked', () => {
             this._claude.kb.chat = [];
@@ -966,16 +957,104 @@ const ClaudeFeatures = {
             this._resizeClaudeTab();
         });
         kbSearchRow.add_child(kbClearBtn);
+
+        let kbActionsBtn = new St.Button({ style_class: 'nn-chip-subtle', label: '⋯', can_focus: true,
+            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Toggle KB actions menu' });
+        kbActionsBtn.connect('clicked', () => {
+            this._claude.kb.showDrawer = !this._claude.kb.showDrawer;
+            this._updateKbView(this._claudeUi?.kb);
+            this._resizeClaudeTab();
+        });
+        kbSearchRow.add_child(kbActionsBtn);
+        kbSearchRow.add_child(iconBtn('view-refresh-symbolic', 'nook-mini-btn', () => this._loadKbState(true), 'Refresh KB'));
         kbView.add_child(kbSearchRow);
 
+        // Collapsible Actions Drawer
+        let kbDrawer = new St.BoxLayout({ style_class: 'nn-kb-drawer', ...VERTICAL, x_expand: true,
+            visible: false, style: 'margin-bottom: 6px;' });
+        let kbDrawerRowA = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px;' });
+        let kbGraphBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Graph', can_focus: true,
+            x_expand: true, accessible_name: 'Open Obsidian Graph View' });
+        kbGraphBtn.connect('clicked', () => { this._claude.kb.showDrawer = false; this._openKbGraph(); });
+        let kbDailyBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Daily', can_focus: true,
+            x_expand: true, accessible_name: 'Open today daily log in Obsidian' });
+        kbDailyBtn.connect('clicked', () => { this._claude.kb.showDrawer = false; this._openKbDaily(); });
+        let kbLintBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Lint', can_focus: true,
+            x_expand: true, accessible_name: 'Run kb-lint' });
+        kbLintBtn.connect('clicked', () => { this._claude.kb.showDrawer = false; this._runKbLint(); });
+        let kbWeeklyBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Weekly', can_focus: true,
+            x_expand: true, accessible_name: 'Run weekly KB consolidation & cleanup' });
+        kbWeeklyBtn.connect('clicked', () => { this._claude.kb.showDrawer = false; this._consolidateKb(); });
+        kbDrawerRowA.add_child(kbGraphBtn);
+        kbDrawerRowA.add_child(kbDailyBtn);
+        kbDrawerRowA.add_child(kbLintBtn);
+        kbDrawerRowA.add_child(kbWeeklyBtn);
+        kbDrawer.add_child(kbDrawerRowA);
+
+        let kbDrawerRowB = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px;' });
+        let kbRepoPickBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Repo: auto', can_focus: true,
+            x_expand: true, accessible_name: 'Cycle repository to sync docs for' });
+        kbRepoPickBtn.connect('clicked', () => {
+            let kb = this._claude.kb;
+            let known = extractRepoNames(kb.indexMd);
+            if (!known.length) return;
+            let curIdx = known.indexOf(kb.syncRepo);
+            kb.syncRepo = known[(curIdx + 1) % known.length];
+            this._updateKbView(this._claudeUi?.kb);
+        });
+        let kbSyncBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Sync Repo', can_focus: true,
+            accessible_name: 'Sync selected repo docs to QMD' });
+        kbSyncBtn.connect('clicked', () => {
+            let target = this._claude.kb.syncRepo || '';
+            this._claude.kb.showDrawer = false;
+            this._syncKbRepo(target);
+        });
+        let kbQmdBtn = new St.Button({ style_class: 'nn-btn-danger-ghost', label: 'Restart QMD', can_focus: true,
+            accessible_name: 'Restart qmd-mcp.service (click twice to confirm)' });
+        kbQmdBtn.connect('clicked', () => this._armRestartKbQmd());
+        kbDrawerRowB.add_child(kbRepoPickBtn);
+        kbDrawerRowB.add_child(kbSyncBtn);
+        kbDrawerRowB.add_child(kbQmdBtn);
+        kbDrawer.add_child(kbDrawerRowB);
+        kbView.add_child(kbDrawer);
+
+        // Row 2: Clickable Stat-Tabs (replaces passive KPIs + duplicate segment)
+        let kbStatRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-bottom: 6px;' });
+        let kbKpis = {};
+        let kbStatBtns = {};
+        for (let [tabId, kkey, klabel] of [
+            ['tasks', 'activeTasks', 'Tasks'],
+            ['inbox', 'inbox', 'Inbox'],
+            ['questions', 'openQuestions', 'Open'],
+            ['search', 'stale', 'Results'],
+        ]) {
+            let b = new St.Button({ style_class: 'nn-kb-stat', x_expand: true, can_focus: true });
+            let inner = new St.BoxLayout({ x_expand: true, style: 'spacing: 4px;' });
+            let lbl = text(klabel, 'nook-card-meta', { x_expand: true });
+            let val = text('0', 'nn-claude-name');
+            inner.add_child(lbl);
+            inner.add_child(val);
+            b.set_child(inner);
+            b.connect('clicked', () => {
+                if (tabId === 'questions') {
+                    this._openObsidianUri(obsidianOpenUri(KB_VAULT_NAME, '_dashboards/03-open-questions'));
+                    return;
+                }
+                this._claude.kb.sub = tabId;
+                this._updateKbView(this._claudeUi?.kb);
+                this._resizeClaudeTab();
+            });
+            kbStatRow.add_child(b);
+            kbKpis[kkey] = val;
+            kbStatBtns[tabId] = b;
+        }
+        kbView.add_child(kbStatRow);
+
+        // Compact Status Strip + Quick Embed All / Logs
         let kbMaintRow = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-bottom: 6px;' });
-        let kbVecLabel = text('Vec: …', 'nook-card-meta', { x_expand: true });
+        let kbVecLabel = text('QMD · loading…', 'nook-card-meta', { x_expand: true });
         kbMaintRow.add_child(kbVecLabel);
-        let kbSyncBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Sync', can_focus: true,
-            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Sync active repo docs to QMD' });
-        kbSyncBtn.connect('clicked', () => this._syncKbRepo(''));
-        kbMaintRow.add_child(kbSyncBtn);
-        let kbEmbedBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Embed All', can_focus: true,
+        let kbEmbedBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Embed All', can_focus: true,
             y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Embed all QMD collections with live Notch progress pill' });
         kbEmbedBtn.connect('clicked', () => {
             if (this._claude.kb.maintBusy) {
@@ -992,14 +1071,10 @@ const ClaudeFeatures = {
             this._embedKb('all');
         });
         kbMaintRow.add_child(kbEmbedBtn);
-        let kbLogBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Logs', can_focus: true,
+        let kbLogBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Logs', can_focus: true,
             visible: false, y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Open live embed log in terminal' });
         kbLogBtn.connect('clicked', () => this._openKbEmbedLog());
         kbMaintRow.add_child(kbLogBtn);
-        let kbWeeklyBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Weekly', can_focus: true,
-            y_align: Clutter.ActorAlign.CENTER, accessible_name: 'Run weekly KB consolidation & cleanup' });
-        kbWeeklyBtn.connect('clicked', () => this._consolidateKb());
-        kbMaintRow.add_child(kbWeeklyBtn);
         kbView.add_child(kbMaintRow);
 
         let kbEmbedBox = new St.BoxLayout({ style_class: 'nn-cc-card', ...VERTICAL, x_expand: true,
@@ -1007,11 +1082,11 @@ const ClaudeFeatures = {
         let kbEmbedHead = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px;' });
         let kbEmbedTitle = text('Embed output', 'nn-claude-name', { x_expand: true });
         kbEmbedHead.add_child(kbEmbedTitle);
-        let kbTailBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Tail', can_focus: true,
+        let kbTailBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Tail', can_focus: true,
             accessible_name: 'Tail embed-latest.log in terminal' });
         kbTailBtn.connect('clicked', () => this._openKbEmbedLog());
         kbEmbedHead.add_child(kbTailBtn);
-        let kbHideBtn = new St.Button({ style_class: 'nn-dev-chip', label: 'Hide', can_focus: true,
+        let kbHideBtn = new St.Button({ style_class: 'nn-chip-subtle', label: 'Hide', can_focus: true,
             accessible_name: 'Hide embed output preview' });
         kbHideBtn.connect('clicked', () => {
             this._claude.kb.showEmbedLog = false;
@@ -1026,27 +1101,28 @@ const ClaudeFeatures = {
         kbEmbedBox.add_child(kbEmbedLines);
         kbView.add_child(kbEmbedBox);
 
-        let kbSeg = new St.BoxLayout({ style_class: 'nook-segmented', style: 'margin-bottom: 6px;' });
-        let kbSubBtns = {};
-        for (let [sid, slabel] of [['tasks', 'Tasks'], ['inbox', 'Inbox'], ['search', 'Search'], ['ask', 'Ask']]) {
-            let b = new St.Button({ style_class: 'nook-segment', label: slabel, can_focus: true });
-            b.connect('clicked', () => {
-                this._claude.kb.sub = sid;
-                kbEntry.set_hint_text(sid === 'ask'
-                    ? 'Ask dev-kb (Enter = Claude / AGY agent)…'
-                    : 'Search dev-kb (Enter = agentic search)…');
-                kbClearBtn.visible = sid === 'ask';
-                this._updateKbView(this._claudeUi?.kb);
-                this._resizeClaudeTab();
-            });
-            kbSeg.add_child(b);
-            kbSubBtns[sid] = b;
-        }
-        kbView.add_child(kbSeg);
-
         let kbList = new St.BoxLayout({ style_class: 'nn-claude-list', ...VERTICAL, x_expand: true });
         kbView.add_child(scrolled(kbList));
         panel.add_child(kbView);
+
+        // ---- Setup wrapper (MCP | Rules | Plugins) ----
+        let setupView = new St.BoxLayout({ ...VERTICAL, x_expand: true });
+        let setupSeg = new St.BoxLayout({ style_class: 'nook-segmented', style: 'margin-bottom: 8px;' });
+        let setupBtns = {};
+        for (let [sid, slabel] of SETUP_SUBVIEWS) {
+            let b = new St.Button({ style_class: 'nook-segment', label: slabel, can_focus: true });
+            b.connect('clicked', () => {
+                this._claudeSetupSub = sid;
+                if (sid === 'rules') this._claude.rules.loaded = false;
+                if (sid === 'plugins') this._claude.extras.loaded = false;
+                this._loadAgyConfig();
+                this._updateClaudeTab(false);
+                this._resizeClaudeTab();
+            });
+            setupSeg.add_child(b);
+            setupBtns[sid] = b;
+        }
+        setupView.add_child(setupSeg);
 
         // ---- MCP ----
         let mcpView = new St.BoxLayout({ ...VERTICAL, x_expand: true });
@@ -1060,7 +1136,7 @@ const ClaudeFeatures = {
         mcpView.add_child(head);
         let mcpList = new St.BoxLayout({ style_class: 'nn-claude-list', ...VERTICAL, x_expand: true });
         mcpView.add_child(scrolled(mcpList));
-        panel.add_child(mcpView);
+        setupView.add_child(mcpView);
 
         // ---- Rules ----
         let rulesView = new St.BoxLayout({ ...VERTICAL, x_expand: true });
@@ -1080,7 +1156,7 @@ const ClaudeFeatures = {
         rulesView.add_child(modeNote);
         let rulesList = new St.BoxLayout({ style_class: 'nn-claude-list', ...VERTICAL, x_expand: true });
         rulesView.add_child(scrolled(rulesList));
-        panel.add_child(rulesView);
+        setupView.add_child(rulesView);
 
         // ---- Plugins & skills ----
         let pluginsView = new St.BoxLayout({ ...VERTICAL, x_expand: true });
@@ -1088,16 +1164,20 @@ const ClaudeFeatures = {
         pluginsView.add_child(extrasNote);
         let extrasList = new St.BoxLayout({ style_class: 'nn-claude-list nn-cc-list', ...VERTICAL, x_expand: true });
         pluginsView.add_child(scrolled(extrasList));
-        panel.add_child(pluginsView);
+        setupView.add_child(pluginsView);
+        panel.add_child(setupView);
 
         this._mount(panel);
-        this._claudeUi = { segBtns, views: { sessions: sessionsView, tokens: tokensView, kb: kbView, mcp: mcpView, rules: rulesView, plugins: pluginsView },
-            editBtn, rc, five, week, resets, pendingBox, pendingSig: null, list, sig: null, ages: [],
+        this._claudeUi = { segBtns,
+            views: { sessions: sessionsView, kb: kbView, tokens: tokensView, setup: setupView },
+            setup: { btns: setupBtns, views: { mcp: mcpView, rules: rulesView, plugins: pluginsView } },
+            editBtn, rcBtn, five, week, resets, pendingBox, pendingSig: null, list, sig: null, ages: [],
             tokens: { winBtns: tokWinBtns, list: tokensList, sig: null },
-            kb: { qmdBtn: kbQmdBtn, distLabel: kbDistLabel, kpis: kbKpis, entry: kbEntry,
+            kb: { qmdBtn: kbQmdBtn, modeBtn: kbModeBtn, actionsBtn: kbActionsBtn, drawer: kbDrawer,
+                  repoPickBtn: kbRepoPickBtn, kpis: kbKpis, statBtns: kbStatBtns, entry: kbEntry,
                   clearBtn: kbClearBtn, vecLabel: kbVecLabel, embedBtn: kbEmbedBtn, logBtn: kbLogBtn,
                   embedBox: kbEmbedBox, embedTitle: kbEmbedTitle, embedLines: kbEmbedLines,
-                  subBtns: kbSubBtns, list: kbList, sig: null },
+                  list: kbList, sig: null },
             mcp: { meta, btn: checkBtn, list: mcpList, sig: null },
             rules: { modeBtns, note: modeNote, list: rulesList, sig: null },
             extras: { note: extrasNote, list: extrasList, sig: null } };
@@ -1123,17 +1203,21 @@ const ClaudeFeatures = {
 
     // Switch views (and open the Claude tab if it isn't up).
     _openClaudeView(id) {
-        this._claudeView = id;
-        if (id === 'tokens')
-            this._loadClaudeTokens();
-        if (id === 'kb')
-            this._loadKbState(true);
-        if (id === 'mcp' || id === 'rules' || id === 'plugins')
+        if (id === 'mcp' || id === 'rules' || id === 'plugins') {
+            this._claudeView = 'setup';
+            this._claudeSetupSub = id;
             this._loadAgyConfig();
-        if (id === 'rules')
-            this._claude.rules.loaded = false;
-        if (id === 'plugins')
-            this._claude.extras.loaded = false;
+            if (id === 'rules') this._claude.rules.loaded = false;
+            if (id === 'plugins') this._claude.extras.loaded = false;
+        } else {
+            this._claudeView = id;
+        }
+        if (this._claudeView === 'tokens')
+            this._loadClaudeTokens();
+        if (this._claudeView === 'kb')
+            this._loadKbState(true);
+        if (this._claudeView === 'setup')
+            this._loadAgyConfig();
         if (this._activeTab !== 'claude' || !this.isExpanded) {
             this._openTab('claude');
             return;
@@ -1154,6 +1238,11 @@ const ClaudeFeatures = {
         let c = this._claude;
 
         let view = this._claudeView ??= 'sessions';
+        if (view === 'mcp' || view === 'rules' || view === 'plugins') {
+            this._claudeSetupSub = view;
+            this._claudeView = view = 'setup';
+        }
+        let setupSub = this._claudeSetupSub ??= 'mcp';
         for (let [id, b] of Object.entries(ui.segBtns)) {
             if (id === view)
                 b.add_style_class_name('nook-segment-active');
@@ -1161,23 +1250,33 @@ const ClaudeFeatures = {
                 b.remove_style_class_name('nook-segment-active');
             ui.views[id].visible = id === view;
         }
+        if (ui.setup) {
+            for (let [sid, b] of Object.entries(ui.setup.btns)) {
+                if (sid === setupSub)
+                    b.add_style_class_name('nook-segment-active');
+                else
+                    b.remove_style_class_name('nook-segment-active');
+                ui.setup.views[sid].visible = sid === setupSub;
+            }
+        }
         let editor = editorApp(this._config.claudeEditor, lookupApp);
         ui.editBtn.visible = !!editor;
         if (editor) {
             ui.editBtn.child.gicon = editor.get_icon();
             // Claude Code rewrites ~/.claude.json while sessions run.
-            ui.editBtn.accessible_name = view === 'mcp'
+            ui.editBtn.accessible_name = (view === 'setup' && setupSub === 'mcp')
                 ? `Open ~/.claude.json in ${editor.get_name()} (close Claude sessions before editing MCP servers by hand)`
                 : `Open ~/.claude in ${editor.get_name()}`;
         }
 
-        // ---- Remote Control for new sessions (the user's settings.json) ----
+        // ---- Remote Control for new sessions (compact header toggle) ----
         let r = c.rules;
         let user = r.files.find(f => f.scope === 'user');
         let rcOn = remoteAtStartup(user?.settings);
-        ui.rc.update(rcOn, r.error || user?.error || (!r.loaded ? 'Reading settings…'
-            : `${rcOn ? 'On' : 'Off'} · a running session’s phone button copies /rc`), 'phone-symbolic');
-        ui.rc.setEnabled(r.loaded && !user?.error);
+        if (ui.rcBtn) {
+            ui.rcBtn.set_label(r.loaded ? (rcOn ? 'RC: On' : 'RC: Off') : 'RC: …');
+            ui.rcBtn.reactive = r.loaded && !user?.error;
+        }
 
         // ---- usage ----
         let u = c.usage;
@@ -1234,7 +1333,7 @@ const ClaudeFeatures = {
         this._updateClaudeMetas(ui);
 
         this._updateClaudeMcp(ui.mcp);
-        if (view === 'mcp' || view === 'rules' || view === 'plugins')
+        if (view === 'setup')
             this._loadAgyConfig();
         if (view === 'tokens')
             this._loadClaudeTokens();
@@ -1247,10 +1346,10 @@ const ClaudeFeatures = {
         // settings too, for the Remote Control switch.
         let key = this._claudeFoldersKey();
         let stale = st => st.key !== key || (!st.loaded && !st.loading);
-        if ((view === 'rules' || view === 'sessions') && stale(c.rules))
+        if (((view === 'setup' && setupSub === 'rules') || view === 'sessions') && stale(c.rules))
             this._loadClaudeRules();
         this._updateClaudeRules(ui.rules);
-        if (view === 'plugins' && stale(c.extras))
+        if (view === 'setup' && setupSub === 'plugins' && stale(c.extras))
             this._loadClaudeExtras();
         this._updateClaudeExtras(ui.extras);
     },
@@ -1322,20 +1421,20 @@ const ClaudeFeatures = {
             }
             let btns = new St.BoxLayout({ x_expand: true, style: 'spacing: 6px; margin-top: 6px;' });
             if (exact || details.isSmallDiff) {
-                let allow = new St.Button({ style_class: 'nn-dev-chip', label: 'Allow', can_focus: true });
+                let allow = new St.Button({ style_class: 'nn-btn-primary', label: 'Allow', can_focus: true });
                 allow.connect('clicked', () => this._answerClaudeRequest(r, 'allow'));
                 btns.add_child(allow);
             }
             if (always) {
-                let alw = new St.Button({ style_class: 'nn-dev-chip', label: 'Always', can_focus: true,
+                let alw = new St.Button({ style_class: 'nn-chip-subtle', label: 'Always', can_focus: true,
                     accessible_name: `Always allow adds ${always}` });
                 alw.connect('clicked', () => this._answerClaudeRequest(r, 'always'));
                 btns.add_child(alw);
             }
-            let deny = new St.Button({ style_class: 'nn-dev-chip', label: 'Deny', can_focus: true });
+            let deny = new St.Button({ style_class: 'nn-btn-danger-ghost', label: 'Deny', can_focus: true });
             deny.connect('clicked', () => this._answerClaudeRequest(r, 'deny'));
             btns.add_child(deny);
-            let term = new St.Button({ style_class: 'nn-dev-chip', label: 'Terminal', can_focus: true });
+            let term = new St.Button({ style_class: 'nn-chip-subtle', label: 'Terminal', can_focus: true });
             term.connect('clicked', toTerminal);
             btns.add_child(term);
             card.add_child(btns);
@@ -1447,16 +1546,40 @@ const ClaudeFeatures = {
         };
 
         let comb = t.data.combined[win];
-        addCard(`COMBINED · ${win === 'today' ? 'TODAY' : 'LAST 7 DAYS'}`, comb, '');
-
         let cl = t.data.claude;
+        let ag = t.data.antigravity;
+
+        // Hero Split Bar (Claude Code vs Antigravity)
+        let heroCard = new St.BoxLayout({ style_class: 'nn-cc-card nn-cc-list', ...VERTICAL, x_expand: true });
+        let clTot = cl[win]?.total || 0;
+        let agTot = ag[win]?.total || 0;
+        let sumTot = clTot + agTot;
+        let clPct = sumTot > 0 ? Math.round((clTot / sumTot) * 100) : 50;
+        let agPct = sumTot > 0 ? 100 - clPct : 50;
+        let hHead = new St.BoxLayout({ x_expand: true });
+        hHead.add_child(text(`${fmtTokens(comb.total)} tokens`, 'nn-claude-name', { x_expand: true }));
+        hHead.add_child(text(sumTot > 0 ? `${clPct}% / ${agPct}%` : '—', 'nook-card-meta'));
+        heroCard.add_child(hHead);
+        let splitBar = new St.BoxLayout({ style_class: 'nn-tok-bar', x_expand: true, style: 'spacing: 2px;' });
+        let clBar = new St.Widget({ style_class: 'nn-tok-bar-claude', x_expand: true });
+        clBar.set_width(Math.max(clPct > 0 ? 4 : 0, Math.round(clPct * 4.4)));
+        let agBar = new St.Widget({ style_class: 'nn-tok-bar-agy', x_expand: true });
+        agBar.set_width(Math.max(agPct > 0 ? 4 : 0, Math.round(agPct * 4.4)));
+        if (clPct > 0) splitBar.add_child(clBar);
+        if (agPct > 0) splitBar.add_child(agBar);
+        heroCard.add_child(splitBar);
+        let legend = new St.BoxLayout({ x_expand: true });
+        legend.add_child(text(`● Claude ${fmtTokens(clTot)}`, 'nook-card-meta', { x_expand: true, style: 'color: #a3bcff;' }));
+        legend.add_child(text(`● AGY ${fmtTokens(agTot)}`, 'nook-card-meta', { style: 'color: #34d399;' }));
+        heroCard.add_child(legend);
+        ui.list.add_child(heroCard);
+
         let clExtra = [
             u?.fiveHour ? `5-hour ${Math.round(u.fiveHour.pct)}%` : null,
             u?.weekly ? `weekly ${Math.round(u.weekly.pct)}%` : null,
         ].filter(Boolean).join(' · ');
         addCard('CLAUDE CODE', cl[win], clExtra, win === 'today' ? cl.byModelToday : cl.byModelWeek);
 
-        let ag = t.data.antigravity;
         let agExtra = ag.activeConversations > 0
             ? `${ag.activeConversations} active conversation${ag.activeConversations === 1 ? '' : 's'}`
             : 'No recent conversations';
@@ -2225,6 +2348,7 @@ const ClaudeFeatures = {
         let q = String(query ?? '').trim();
         this._claude.kb.query = q;
         this._claude.kb.sub = 'search';
+        this._claude.kb.mode = 'search';
         this._openClaudeView('kb');
         if (this._claudeUi?.kb?.entry)
             this._claudeUi.kb.entry.set_text(q);
@@ -2403,6 +2527,7 @@ const ClaudeFeatures = {
             return;
         let kb = this._claude.kb;
         kb.sub = 'ask';
+        kb.mode = 'ask';
         kb.asking = true;
         kb.chat = [...kb.chat.slice(-5), { q, answer: '', provider: 'thinking', sources: [], steps: [] }];
         this._openClaudeView('kb');
@@ -2429,6 +2554,43 @@ const ClaudeFeatures = {
         });
     },
 
+    _clearKbArmTimer() {
+        let kb = this._claude?.kb;
+        if (kb?.armTimer) {
+            GLib.Source.remove(kb.armTimer);
+            kb.armTimer = 0;
+        }
+    },
+
+    _armKbReset() {
+        this._clearKbArmTimer();
+        this._claude.kb.armTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, CONFIRM_MS, () => {
+            if (this._claude?.kb) {
+                this._claude.kb.armTimer = 0;
+                this._claude.kb.armedDiscard = null;
+                this._claude.kb.armedQmd = false;
+            }
+            if (!this._destroyed && this._activeTab === 'claude' && this._claudeView === 'kb')
+                this._updateKbView(this._claudeUi?.kb);
+            return GLib.SOURCE_REMOVE;
+        });
+    },
+
+    _armRestartKbQmd() {
+        let kb = this._claude.kb;
+        if (!kb.armedQmd) {
+            kb.armedQmd = true;
+            kb.armedDiscard = null;
+            this._armKbReset();
+            this._updateKbView(this._claudeUi?.kb);
+            return;
+        }
+        this._clearKbArmTimer();
+        kb.armedQmd = false;
+        kb.showDrawer = false;
+        this._restartKbQmd();
+    },
+
     _restartKbQmd() {
         run(['systemctl', '--user', 'restart', 'qmd-mcp.service'], { timeoutS: 15, procs: this._claude.procs }, () => {
             if (!this._destroyed) this._loadKbState(true);
@@ -2436,6 +2598,16 @@ const ClaudeFeatures = {
     },
 
     _discardKbDraft(fileName) {
+        let kb = this._claude.kb;
+        if (kb.armedDiscard !== fileName) {
+            kb.armedDiscard = fileName;
+            kb.armedQmd = false;
+            this._armKbReset();
+            this._updateKbView(this._claudeUi?.kb);
+            return;
+        }
+        this._clearKbArmTimer();
+        kb.armedDiscard = null;
         let { vault } = this._kbPaths();
         let f = Gio.File.new_for_path(`${vault}/inbox/${fileName}`);
         try {
@@ -2527,40 +2699,54 @@ const ClaudeFeatures = {
             return;
         let kb = this._claude.kb;
         let st = kb.state;
-        for (let [id, b] of Object.entries(ui.subBtns)) {
-            if (id === kb.sub)
-                b.add_style_class_name('nook-segment-active');
-            else
-                b.remove_style_class_name('nook-segment-active');
+        if (ui.modeBtn)
+            ui.modeBtn.set_label(kb.mode === 'ask' ? 'Ask' : 'Search');
+        if (ui.drawer)
+            ui.drawer.visible = Boolean(kb.showDrawer);
+        if (ui.repoPickBtn)
+            ui.repoPickBtn.set_label(kb.syncRepo ? `Repo: ${kb.syncRepo}` : 'Repo: auto');
+        if (ui.qmdBtn) {
+            ui.qmdBtn.set_label(kb.armedQmd ? 'Confirm restart?' : 'Restart QMD');
+            if (kb.armedQmd) {
+                ui.qmdBtn.remove_style_class_name('nn-btn-danger-ghost');
+                ui.qmdBtn.add_style_class_name('nn-btn-danger');
+            } else {
+                ui.qmdBtn.remove_style_class_name('nn-btn-danger');
+                ui.qmdBtn.add_style_class_name('nn-btn-danger-ghost');
+            }
+        }
+        if (ui.statBtns) {
+            for (let [tid, b] of Object.entries(ui.statBtns)) {
+                let on = tid === kb.sub || (tid === 'search' && kb.sub === 'ask');
+                if (on)
+                    b.add_style_class_name('nn-kb-stat-active');
+                else
+                    b.remove_style_class_name('nn-kb-stat-active');
+            }
         }
         if (st) {
-            let mem = st.qmd.memMb ? ` · ${st.qmd.memMb}M` : '';
-            ui.qmdBtn.set_label(st.qmd.ok ? `QMD ●${mem}` : 'QMD ○ off');
-            ui.qmdBtn.set_style(`color: ${st.qmd.ok ? SYS.green : SYS.red};`);
-            ui.distLabel.set_text(st.distiller.label);
+            let mem = st.qmd.memMb ? ` ${st.qmd.memMb}M` : '';
+            let v = kb.vec;
+            let vecPart = (v && Number.isFinite(v.vectors))
+                ? ` · ${v.vectors} vec${v.pending > 0 ? ` (${v.pending} pend)` : ' ✓'}`
+                : '';
             if (ui.vecLabel) {
-                let v = kb.vec;
-                if (v && Number.isFinite(v.vectors)) {
-                    let tail = v.pending > 0 ? ` · ${v.pending} pend` : ' ✓';
-                    let wk = v.last_weekly ? ` · wk ${v.last_weekly}` : '';
-                    ui.vecLabel.set_text(`Vec: ${v.vectors}${tail}${wk}`);
-                } else {
-                    ui.vecLabel.set_text('Vec: —');
-                }
+                ui.vecLabel.set_text(`${st.qmd.ok ? '●' : '○'} QMD${mem}${vecPart} · ${st.distiller.label}`);
+                ui.vecLabel.set_style(`color: ${st.qmd.ok ? 'rgba(255,255,255,0.62)' : SYS.red};`);
             }
             for (let [k, lbl] of Object.entries(ui.kpis)) {
-                let v = st.counts[k] ?? 0;
-                lbl.set_text(String(v));
-                if (k === 'inbox' && v > 0)
+                let cnt = st.counts[k] ?? 0;
+                lbl.set_text(k === 'stale' ? (cnt > 0 ? `${cnt}!` : '✓') : String(cnt));
+                if (k === 'inbox' && cnt > 0)
                     lbl.set_style(`color: ${accentHex()};`);
-                else if (k === 'stale' && v > 0)
+                else if (k === 'stale' && cnt > 0)
                     lbl.set_style(`color: ${SYS.orange};`);
                 else
                     lbl.set_style(null);
             }
         }
         if (ui.clearBtn)
-            ui.clearBtn.visible = kb.sub === 'ask' && kb.chat.length > 0;
+            ui.clearBtn.visible = kb.mode === 'ask' && kb.chat.length > 0;
         let extRunning = Boolean(kb.vec?.embed?.running);
         if (extRunning && !kb.maintBusy) {
             kb.maintBusy = true;
@@ -2587,7 +2773,7 @@ const ClaudeFeatures = {
             if (showBox !== wasVis)
                 this._resizeClaudeTab();
         }
-        let sig = JSON.stringify([kb.sub, kb.query, kb.at, kb.asking, kb.searching, kb.searchRes, kb.chat, kb.vec, st?.tasks?.length, st?.inbox]);
+        let sig = JSON.stringify([kb.sub, kb.mode, kb.query, kb.at, kb.asking, kb.searching, kb.searchRes, kb.chat, kb.vec, kb.armedDiscard, st?.tasks?.length, st?.inbox]);
         if (sig === ui.sig)
             return;
         ui.sig = sig;
@@ -2603,8 +2789,7 @@ const ClaudeFeatures = {
                 return;
             }
             for (let t of st.tasks.slice(0, 10)) {
-                let row = new St.Button({ style_class: 'nn-cc-card', x_expand: true, can_focus: true,
-                    style: 'padding: 6px 8px; margin-bottom: 4px;' });
+                let row = new St.Button({ style_class: 'nn-claude-row', x_expand: true, can_focus: true });
                 let box = new St.BoxLayout({ ...VERTICAL, x_expand: true });
                 let head = new St.BoxLayout({ x_expand: true });
                 let badge = t.status === 'active' ? '●' : '○';
@@ -2623,12 +2808,17 @@ const ClaudeFeatures = {
                 return;
             }
             for (let fn of st.inbox.slice(0, 12)) {
-                let row = new St.BoxLayout({ style_class: 'nn-cc-card', x_expand: true,
-                    style: 'padding: 6px 8px; margin-bottom: 4px; spacing: 6px;' });
+                let row = new St.BoxLayout({ style_class: 'nn-claude-row', x_expand: true,
+                    style: 'spacing: 6px;' });
                 row.add_child(text(fn.replace(/\.md$/, ''), 'nn-claude-name', { x_expand: true }));
-                let openB = new St.Button({ style_class: 'nn-dev-chip', label: 'Open', can_focus: true });
+                let openB = new St.Button({ style_class: 'nn-chip-subtle', label: 'Open', can_focus: true });
                 openB.connect('clicked', () => this._openObsidianUri(obsidianOpenUri(KB_VAULT_NAME, `inbox/${fn}`)));
-                let delB = new St.Button({ style_class: 'nn-dev-chip', label: 'Discard', can_focus: true });
+                let armed = kb.armedDiscard === fn;
+                let delB = new St.Button({
+                    style_class: armed ? 'nn-btn-danger' : 'nn-btn-danger-ghost',
+                    label: armed ? 'Confirm?' : 'Discard',
+                    can_focus: true,
+                });
                 delB.connect('clicked', () => this._discardKbDraft(fn));
                 row.add_child(openB);
                 row.add_child(delB);

@@ -197,3 +197,109 @@ export function parseCommand(text, tabs) {
 
     return { kind: 'task', text: raw, starred: false };
 }
+
+function fuzzySubsequence(needle, haystack) {
+    let i = 0;
+    for (let j = 0; j < haystack.length && i < needle.length; j++) {
+        if (haystack[j] === needle[i])
+            i++;
+    }
+    return i === needle.length;
+}
+
+function scoreMatch(q, id, aliases, label) {
+    const idL = String(id || '').toLowerCase();
+    const lblL = String(label || '').toLowerCase();
+    const alL = (aliases || []).map(a => String(a).toLowerCase());
+    if (idL === q || alL.includes(q)) return 100;
+    if (idL.startsWith(q) || alL.some(a => a.startsWith(q))) return 60;
+    if (idL.includes(q) || alL.some(a => a.includes(q))) return 35;
+    if (lblL.includes(q)) return 20;
+    if (q.length >= 2 && (fuzzySubsequence(q, idL) || fuzzySubsequence(q, lblL))) return 10;
+    return 0;
+}
+
+const DEFAULT_ZERO_IDS = ['kb-embed', 'graph', 'kb', 'agy', 'tokens', 'maint'];
+
+// Grouped, ranked suggestions for the dedicated Command Sheet.
+// Empty input immediately shows curated Quick Actions + Jump To tabs (no "/" required).
+export function suggestCommands(rawText, tabs = []) {
+    const raw = String(rawText ?? '').trim();
+    const safeTabs = (tabs || []).filter(t => t && t.id !== 'command' && t.id !== 'launcher');
+
+    if (!raw) {
+        const items = [
+            { kind: 'template', group: 'Quick Actions', key: '??', label: 'Ask dev-kb (agentic)', desc: 'Claude / AGY + QMD', prefill: '?? ' },
+            { kind: 'template', group: 'Quick Actions', key: 'kb?', label: 'Search dev-kb index', desc: 'Instant filter + Enter deep', prefill: 'kb? ' },
+        ];
+        for (const id of DEFAULT_ZERO_IDS) {
+            const a = QUICK_ACTIONS.find(x => x.id === id);
+            if (a)
+                items.push({ kind: 'action', group: 'Quick Actions', key: a.id, desc: a.aliases?.[0] || '', ...a });
+        }
+        for (const t of safeTabs.slice(0, 5)) {
+            items.push({ kind: 'tab', group: 'Jump To', key: String(t.id), id: String(t.id), label: String(t.label ?? t.id), desc: 'Open tab' });
+        }
+        return items;
+    }
+
+    // Special live prefixes / expressions
+    const isSpecial = raw[0] === '='
+        || /^(?:\?\?|ask)\s+/i.test(raw)
+        || /^kb\?\s+/i.test(raw)
+        || /^kb\s+/i.test(raw)
+        || /^kb-sync\s+/i.test(raw)
+        || /^[tn]\s+/i.test(raw)
+        || /^\d+\s*(m|min|h|hr)?$/i.test(raw);
+    if (isSpecial) {
+        const cmd = parseCommand(raw, safeTabs);
+        if (cmd.kind === 'calc')
+            return [{ kind: 'preview', group: 'Command', key: '=', label: cmd.error ? cmd.error : `= ${cmd.value}`, desc: cmd.error ? 'Calculator' : 'Enter copies result', cmd }];
+        if (cmd.kind === 'kb-ask')
+            return [{ kind: 'preview', group: 'Knowledge Base', key: '??', label: `Ask dev-kb: ${cmd.question}`, desc: 'Agentic read-only search', cmd }];
+        if (cmd.kind === 'kb-search')
+            return [{ kind: 'preview', group: 'Knowledge Base', key: 'kb?', label: `Search dev-kb: ${cmd.query}`, desc: 'Instant + agentic Enter', cmd }];
+        if (cmd.kind === 'kb-capture')
+            return [{ kind: 'preview', group: 'Knowledge Base', key: 'kb', label: `Save to inbox: ${cmd.text}`, desc: 'Quick capture markdown', cmd }];
+        if (cmd.kind === 'kb-sync-repo')
+            return [{ kind: 'preview', group: 'Knowledge Base', key: 'kb-sync', label: `Sync repo docs: ${cmd.repo}`, desc: 'Refresh QMD collection', cmd }];
+        if (cmd.kind === 'focus')
+            return [{ kind: 'preview', group: 'Focus', key: `${cmd.minutes}m`, label: `Start ${cmd.minutes} min focus`, desc: 'Timer session', cmd }];
+        if (cmd.kind === 'note')
+            return [{ kind: 'preview', group: 'Create', key: 'n', label: `Add note: ${cmd.text}`, desc: 'Save to Notes', cmd }];
+        if (cmd.kind === 'task')
+            return [{ kind: 'preview', group: 'Create', key: cmd.starred ? 't!' : 't', label: `Add task: ${cmd.text}`, desc: cmd.starred ? 'Starred task' : 'Save to Tasks', cmd }];
+    }
+
+    const explicitPrefix = raw[0] === '/' || raw[0] === '?';
+    const q = (explicitPrefix ? raw.slice(1) : raw).trim().toLowerCase();
+    if (!q)
+        return suggestCommands('', safeTabs);
+
+    const scored = [];
+    for (const a of QUICK_ACTIONS) {
+        const s = scoreMatch(q, a.id, a.aliases, a.label);
+        if (s > 0)
+            scored.push({ s, item: { kind: 'action', group: 'Quick Actions', key: a.id, desc: a.aliases?.[0] || '', ...a } });
+    }
+    for (const t of safeTabs) {
+        const s = scoreMatch(q, t.id, [], t.label);
+        if (s > 0)
+            scored.push({ s, item: { kind: 'tab', group: 'Jump To', key: String(t.id), id: String(t.id), label: String(t.label ?? t.id), desc: 'Open tab' } });
+    }
+    scored.sort((a, b) => b.s - a.s || a.item.label.localeCompare(b.item.label));
+    const matches = scored.slice(0, 7).map(x => x.item);
+
+    const hasExact = scored.length > 0 && scored[0].s >= 100;
+    if (!explicitPrefix && !hasExact) {
+        matches.push({
+            kind: 'preview',
+            group: 'Create',
+            key: 't',
+            label: `Create task "${raw}"`,
+            desc: 'Add to Tasks',
+            cmd: { kind: 'task', text: raw, starred: false },
+        });
+    }
+    return matches;
+}

@@ -1222,6 +1222,7 @@ export const NotchNux = GObject.registerClass({
             this._tabs[t.id] = { label: t.label, icon: t.icon };
         // Not a configurable tab: the grid behind the header's grid button.
         this._tabs.launcher = { label: 'All', icon: 'view-app-grid-symbolic' };
+        this._tabs.command = { label: 'Commands', icon: 'system-search-symbolic' };
         // Ordered list of *visible* tab ids (config order, enabled only).
         this._tabOrder = this._config.visibleTabs;
         if (this._tabOrder.length === 0)
@@ -1322,17 +1323,25 @@ export const NotchNux = GObject.registerClass({
         this._gridButton.connect('clicked', () => this._toggleLauncher());
         this._attachTrayTooltip(this._gridButton, 'All', () => this._activeTab !== 'launcher');
 
+        this._commandButton = new St.Button({
+            style_class: 'notchnux-more-btn nn-grid-btn', reactive: true, can_focus: true,
+            accessible_name: 'Commands (Super+/)', y_align: Clutter.ActorAlign.CENTER });
+        this._commandButton.set_child(new St.Icon({ icon_name: 'system-search-symbolic', icon_size: 15 }));
+        addPressFeedback(this._commandButton);
+        this._commandButton.connect('clicked', () => this._toggleCommandSheet());
+        this._attachTrayTooltip(this._commandButton, 'Commands (Super+/)', () => this._activeTab !== 'command');
+
         headerWrap.add_child(rail);
         headerWrap.add_child(this._alertBellButton);
+        headerWrap.add_child(this._commandButton);
         headerWrap.add_child(this._gridButton);
         headerWrap.add_child(this._moreButton);
         this._syncAlertBell?.();
         this._dashboard.add_child(headerWrap);
-        this._dashboard.add_child(this._buildCommandBar());
         this._dashboard.add_child(this._contentContainer);
 
         // Keep the current tab across rebuilds; otherwise start on the first.
-        if (!this._tabOrder.includes(this._activeTab) && this._activeTab !== 'launcher')
+        if (!this._tabOrder.includes(this._activeTab) && this._activeTab !== 'launcher' && this._activeTab !== 'command')
             this._activeTab = this._tabOrder[0];
         this._tabButtons[this._activeTab]?.add_style_class_name('notchnux-tab-btn-active');
         this._tintTabButton(this._activeTab, true);
@@ -1350,7 +1359,7 @@ export const NotchNux = GObject.registerClass({
                 ids.push(id);
         }
         let active = this._activeTab;
-        if (active && active !== 'launcher' && this._tabs[active] && !ids.includes(active))
+        if (active && active !== 'launcher' && active !== 'command' && this._tabs[active] && !ids.includes(active))
             ids.push(active);
         return ids;
     }
@@ -1416,6 +1425,8 @@ export const NotchNux = GObject.registerClass({
             this._queueRailPlacement();
         }
         this._gridButton?.set_style(this._activeTab === 'launcher'
+            ? `color: ${accentHex()}; background-color: rgba(${accentRgbStr()}, 0.16);` : null);
+        this._commandButton?.set_style(this._activeTab === 'command'
             ? `color: ${accentHex()}; background-color: rgba(${accentRgbStr()}, 0.16);` : null);
     }
 
@@ -2106,12 +2117,12 @@ export const NotchNux = GObject.registerClass({
         if (!this._tabs[tabId] || tabId === this._activeTab)
             return;
         let prev = this._activeTab;
-        let order = [...this._tabOrder, 'launcher'];
+        let order = [...this._tabOrder, 'launcher', 'command'];
         let dir = Math.sign(order.indexOf(tabId) - order.indexOf(prev)) || 1;
         this._leaveTab(prev);
         this._tabButtons[prev]?.remove_style_class_name('notchnux-tab-btn-active');
         this._tintTabButton(prev, false);
-        if (prev !== 'launcher')
+        if (prev !== 'launcher' && prev !== 'command')
             this._lastTab = prev;
         this._activeTab = tabId;
         this._syncRail();
@@ -2326,6 +2337,7 @@ export const NotchNux = GObject.registerClass({
                 else this._renderFocusTab();
                 break;
             case 'launcher': this._renderLauncherTab(); break;
+            case 'command': this._renderCommandTab(); break;
             case 'clipboard': this._renderClipboardTab(); break;
             case 'notes': this._renderNotesTab(); break;
             case 'media': this._renderMediaTab(); break;
@@ -2401,6 +2413,9 @@ export const NotchNux = GObject.registerClass({
             break;
         case 'launcher':
             this._launcherUi?.update();
+            break;
+        case 'command':
+            this._focusCommandSheet?.();
             break;
         case 'clipboard':
             this._clipUi?.fill();
@@ -2509,6 +2524,7 @@ export const NotchNux = GObject.registerClass({
             tasks: ['_tasksUi'],
             focus: ['_focusUi', '_swUi'],
             launcher: ['_launcherUi'],
+            command: ['_commandUi'],
             clipboard: ['_clipUi'],
             notes: ['_notesUi'],
             claude: ['_claudeUi'],
@@ -6860,7 +6876,8 @@ export const NotchNux = GObject.registerClass({
             throw e;
         }
         this._isExpanding = false;
-        this._syncCommandBar();
+        if (this._commandBarWanted)
+            this._focusCommandSheet?.();
 
         // Keep the Tray tab's meters/devices/battery live while open.
         this._startSystemRefresh();
@@ -6915,10 +6932,8 @@ export const NotchNux = GObject.registerClass({
         this._closeScanOverlay();
         this._pauseMediaAnimations();
         this._leaveTab(this._activeTab);
-        // Release the keyboard grab before hiding the command bar: hiding the
-        // focused entry first left the modal grab stranded (smoke-test verified).
+        // Release the keyboard grab before hiding the command sheet.
         this._releaseKeyboard();
-        if (this._commandBar) this._commandBar.visible = false;
         this._stopSystemRefresh();
         this._surface.remove_style_class_name('notchnux-island-expanded');
 

@@ -1,6 +1,6 @@
 // Run: gjs -m tests/commands-check.js  (exit 1 on the first failure)
 // Pure command-bar parser in helpers/commands.js. Read-only: never saves.
-import { parseCommand, evalMath, searchCommands } from '../src/helpers/commands.js';
+import { parseCommand, evalMath, searchCommands, suggestCommands } from '../src/helpers/commands.js';
 import { TAB_DEFS } from '../src/helpers/config.js';
 import { clampFocusMinutes } from '../src/helpers/productivity.js';
 
@@ -61,5 +61,15 @@ eq(parseCommand('ask gestor jwe', TABS), { kind: 'kb-ask', question: 'gestor jwe
 eq(parseCommand('kb-sync gestor-v2', TABS), { kind: 'kb-sync-repo', repo: 'gestor-v2' }, 'kb-sync prefix');
 eq(parseCommand('kb-embed', TABS).action, 'kb-embed', 'kb-embed action');
 eq(parseCommand('kb-clean', TABS).action, 'kb-consolidate', 'kb-clean action');
+
+// ---- suggestCommands (dedicated zero-prefix Command Sheet) ----
+const zero = suggestCommands('', TABS);
+ok(zero.some(x => x.group === 'Quick Actions' && x.key === '??'), 'zero-state includes agentic Ask');
+ok(zero.some(x => x.group === 'Jump To' && x.kind === 'tab'), 'zero-state includes Jump To tabs');
+const emb = suggestCommands('emb', TABS);
+ok(emb.length >= 1 && emb[0].id === 'kb-embed', 'partial word without slash ranks kb-embed first');
+eq(suggestCommands('=2+3', TABS)[0].kind, 'preview', 'calc preview in suggestCommands');
+const fb = suggestCommands('buy groceries', TABS);
+ok(fb.length === 1 && fb[0].group === 'Create' && fb[0].cmd.kind === 'task', 'unmatched query offers explicit task fallback');
 
 print(`commands-check: ${n} checks passed`);
