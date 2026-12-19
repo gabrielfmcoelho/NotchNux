@@ -7,6 +7,7 @@ import {
     buildProcessArgs, parseInsightsPayload, formatProviderStatus,
     normalizeTask, formatTaskBadge, taskSignature,
     formatProcessButtonLabel, filterAndSortRepos,
+    parseConfigEnv, repoHubPath, parseInboxMeta, filterVisibleTasks,
 } from '../src/helpers/kb.js';
 
 let n = 0;
@@ -189,5 +190,19 @@ eq(filterAndSortRepos(sampleRepos, 'all', '').map(r => r.name), ['gamma', 'alpha
 eq(filterAndSortRepos(sampleRepos, 'unanalyzed', '').map(r => r.name), ['gamma', 'alpha'], 'filter unanalyzed');
 eq(filterAndSortRepos(sampleRepos, 'analyzed', '').map(r => r.name), ['beta'], 'filter analyzed');
 eq(filterAndSortRepos(sampleRepos, 'all', 'sead').map(r => r.name), ['gamma', 'beta'], 'filter query');
+
+// New helpers: parseConfigEnv, repoHubPath (flat SEAD), parseInboxMeta, filterVisibleTasks
+eq(parseConfigEnv('# comment\nKB_VAULT="/tmp/kb"\nKB_NOTCHNUX=0\n'), { KB_VAULT: '/tmp/kb', KB_NOTCHNUX: '0' }, 'parseConfigEnv');
+eq(repoHubPath({ name: 'gestor-v2', domain: 'sead', product: 'gestor' }), 'repos/sead/gestor-v2', 'repoHubPath flat SEAD layout');
+eq(repoHubPath({ name: 'NotchNux', domain: 'tools', product: '' }), 'repos/tools/NotchNux', 'repoHubPath tools layout');
+const im = parseInboxMeta('2026-12-19-redis-timeout.md', '---\ntype: pitfall\nscope: sead\nrepos:\n  - gestor-v2\n---\n\n# Timeout no Redis\n');
+eq(im, { file: '2026-12-19-redis-timeout.md', title: 'Timeout no Redis', type: 'pitfall', repo: 'gestor-v2', scope: 'sead' }, 'parseInboxMeta block YAML');
+const fvt = filterVisibleTasks({
+    't-empty': { session_id: 't-empty', status: 'active', phase: 'planning', updated_at: '2026-12-18T23:28:00Z' },
+    't-trivial': { session_id: 't-trivial', status: 'active', phase: 'planning', initial_prompt: 'look', updated_at: '2026-12-18T23:29:00Z' },
+    't-sub': { session_id: 't-sub', status: 'active', phase: 'planning', initial_prompt: 'Sessão antigravity', updated_at: '2026-12-18T23:29:00Z' },
+    't-stale': { session_id: 't-stale', status: 'active', phase: 'planning', updated_at: '2026-12-18T22:00:00Z' },
+}, Math.floor(Date.parse('2026-12-18T23:30:00Z') / 1000));
+eq(fvt.map(t => t.session_id), ['t-empty'], 'filterVisibleTasks keeps fresh empty active and drops trivial/subagent/stale');
 
 print(`kb-check: ${n} checks passed`);

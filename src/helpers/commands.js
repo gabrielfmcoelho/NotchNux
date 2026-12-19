@@ -272,6 +272,7 @@ export function suggestCommands(rawText, tabs = []) {
         || /^kb\s+/i.test(raw)
         || /^kb-sync\s+/i.test(raw)
         || /^process\s+/i.test(raw)
+        || /^(?:learn|study)\s+/i.test(raw)
         || /^guide\s+/i.test(raw)
         || /^[tn]\s+/i.test(raw)
         || /^\d+\s*(m|min|h|hr)?$/i.test(raw);

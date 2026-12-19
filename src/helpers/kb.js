@@ -251,6 +251,94 @@ export function taskSignature(tasks = []) {
     }).join(';;');
 }
 
+export function parseConfigEnv(raw) {
+    const cfg = {};
+    for (const ln of String(raw ?? '').split('\n')) {
+        const line = ln.trim();
+        if (!line || line.startsWith('#') || !line.includes('='))
+            continue;
+        const idx = line.indexOf('=');
+        const k = line.slice(0, idx).trim();
+        const v = line.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
+        if (k)
+            cfg[k] = v;
+    }
+    return cfg;
+}
+
+export function repoHubPath(r) {
+    if (!r || !r.name)
+        return '_index';
+    return r.domain ? `repos/${r.domain}/${r.name}` : `repos/${r.name}`;
+}
+
+export function parseInboxMeta(filename, content = '') {
+    const fn = String(filename ?? '');
+    const fallbackTitle = fn.replace(/\.md$/i, '').replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/-/g, ' ');
+    const txt = String(content ?? '');
+    let type = 'concept';
+    let repo = '';
+    let scope = '';
+    let title = fallbackTitle;
+    const fm = /^---\s*\n([\s\S]*?)\n---/.exec(txt);
+    if (fm) {
+        const rawFm = fm[1];
+        const mType = /^type:\s*(\S+)/m.exec(rawFm);
+        if (mType) type = mType[1].trim().replace(/^["']|["']$/g, '');
+        const mScope = /^scope:\s*(\S+)/m.exec(rawFm);
+        if (mScope) scope = mScope[1].trim().replace(/^["']|["']$/g, '');
+        const mRepos = /^repos:\s*\[([^\]]*)\]/m.exec(rawFm);
+        if (mRepos && mRepos[1].trim()) {
+            repo = mRepos[1].split(',')[0].trim().replace(/^["']|["']$/g, '');
+        } else {
+            const mBlock = /^repos:\s*\n\s*-\s*(\S+)/m.exec(rawFm);
+            if (mBlock) repo = mBlock[1].trim().replace(/^["']|["']$/g, '');
+        }
+        const body = txt.slice(fm[0].length);
+        const mH1 = /^#\s+(.+)$/m.exec(body);
+        if (mH1) title = mH1[1].trim();
+    } else {
+        const mH1 = /^#\s+(.+)$/m.exec(txt);
+        if (mH1) title = mH1[1].trim();
+    }
+    return { file: fn, title: title || fallbackTitle, type, repo, scope };
+}
+
+const TRIVIAL_PROMPTS = new Set(['ok', 'okay', 'yes', 'no', 'sim', 'nao', 'não', 'look', 'go', 'continue', 'done', 'thanks', 'thx', 'hi', 'hey', 'oi', 'olá', 'ola', 'ping']);
+
+export function filterVisibleTasks(tasksObjOrList, nowSec = Math.floor(Date.now() / 1000)) {
+    const rawList = Array.isArray(tasksObjOrList)
+        ? tasksObjOrList
+        : Object.values(tasksObjOrList && typeof tasksObjOrList === 'object' ? tasksObjOrList : {});
+    const stalePhantomCutoffSec = nowSec - 15 * 60;
+    const isStaleActivePhantom = (t) => {
+        if (t.status !== 'active' || t.isSubstantial)
+            return false;
+        const ms = Date.parse(t.updated_at || '');
+        if (!Number.isFinite(ms))
+            return false;
+        return Math.floor(ms / 1000) < stalePhantomCutoffSec;
+    };
+    const isNoise = (t) => {
+        if (t.is_noise)
+            return true;
+        if (t.isSubstantial)
+            return false;
+        const p = String(t.initialPrompt || t.last_prompt || '').trim().toLowerCase();
+        if (!p)
+            return false;
+        if (TRIVIAL_PROMPTS.has(p))
+            return true;
+        return p.startsWith('call mcp tool ') || p.startsWith('sessão antigravity') || p.startsWith('sessao antigravity')
+            || (p.length <= 4 && !p.includes(' '));
+    };
+    return rawList
+        .filter(t => t && typeof t === 'object')
+        .map(t => (t.badge ? t : normalizeTask(t)))
+        .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+        .filter(t => (t.status === 'active' && !isStaleActivePhantom(t) && !isNoise(t)) || t.isSubstantial);
+}
+
 export function parseKbState({
     tasksObj = {},
     indexMd = '',
@@ -263,20 +351,7 @@ export function parseKbState({
     hasAdvancedUri = false,
     nowSec = Math.floor(Date.now() / 1000),
 } = {}) {
-    const allTasks = Object.values(tasksObj && typeof tasksObj === 'object' ? tasksObj : {})
-        .filter(t => t && typeof t === 'object')
-        .map(normalizeTask)
-        .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
-    const stalePhantomCutoffSec = nowSec - 15 * 60;
-    const isStaleActivePhantom = (t) => {
-        if (t.status !== 'active' || t.isSubstantial)
-            return false;
-        const ms = Date.parse(t.updated_at || '');
-        if (!Number.isFinite(ms))
-            return false;
-        return Math.floor(ms / 1000) < stalePhantomCutoffSec;
-    };
-    const taskList = allTasks.filter(t => (t.status === 'active' && !isStaleActivePhantom(t)) || t.isSubstantial);
+    const taskList = filterVisibleTasks(tasksObj, nowSec);
     const activeTasks = taskList.filter(t => t.status === 'active');
     const idxCounts = parseIndexCounts(indexMd);
     const lintCounts = parseLintCounts(lintMd);
@@ -360,7 +435,7 @@ export function extractRepoNames(indexMd) {
 
 const VALID_PROCESS_STEPS = ['openwiki', 'sync', 'analyze', 'extract', 'guide', 'embed', 'lint'];
 
-export function buildProcessArgs(target, steps = ['sync', 'analyze', 'guide', 'embed', 'lint'], maxLlmRepos = null) {
+export function buildProcessArgs(target, steps = ['sync', 'analyze', 'embed', 'lint'], maxLlmRepos = null) {
     const cleanTarget = String(target || '').trim() || 'all';
     const pickedSet = new Set(
         (Array.isArray(steps) ? steps : [])

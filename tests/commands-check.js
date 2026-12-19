@@ -80,5 +80,9 @@ ok(emb.length >= 1 && emb[0].id === 'kb-embed', 'partial word without slash rank
 eq(suggestCommands('=2+3', TABS)[0].kind, 'preview', 'calc preview in suggestCommands');
 const fb = suggestCommands('buy groceries', TABS);
 ok(fb.length === 1 && fb[0].group === 'Create' && fb[0].cmd.kind === 'task', 'unmatched query offers explicit task fallback');
+const lrn = suggestCommands('learn SQLite WAL', TABS);
+ok(lrn.length === 1 && lrn[0].kind === 'preview' && lrn[0].cmd.kind === 'kb-learn', 'learn prefix previews kb-learn (never task)');
+const std = suggestCommands('study attention sinks', TABS);
+ok(std.length === 1 && std[0].kind === 'preview' && std[0].cmd.kind === 'kb-learn', 'study prefix previews kb-learn');
 
 print(`commands-check: ${n} checks passed`);

@@ -362,7 +362,7 @@ const KeyboardFeatures = {
             logError('command failed', e);
         }
         let staysOpen = cmd.kind === 'calc' || cmd.kind === 'tab' || cmd.kind === 'kb-search' || cmd.kind === 'kb-ask'
-            || (cmd.kind === 'action' && (cmd.action === 'dev-view' || cmd.action === 'claude-view' || cmd.action === 'tab'));
+            || (cmd.kind === 'action' && (cmd.action === 'dev-view' || cmd.action === 'claude-view' || cmd.action === 'kb-sub' || cmd.action === 'tab'));
         if (handled && !staysOpen)
             this.collapse();
     },
