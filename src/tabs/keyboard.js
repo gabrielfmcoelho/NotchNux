@@ -319,6 +319,7 @@ const KeyboardFeatures = {
         case 'kb-ask': return `Ask dev-kb: ${cmd.question}`;
         case 'kb-sync-repo': return `Sync repo docs to QMD: ${cmd.repo}`;
         case 'kb-process': return `Process repo passthrough: ${cmd.repo}`;
+        case 'kb-learn': return `Research & document: ${cmd.topic}`;
         case 'kb-guide': return `Generate How-To guide: ${cmd.topic}`;
         case 'tab': return `Open ${this._tabs[cmd.id]?.label ?? cmd.id}`;
         case 'action': return cmd.label;
@@ -402,6 +403,9 @@ const KeyboardFeatures = {
             return true;
         case 'kb-process':
             this._processKbRepo?.(cmd.repo);
+            return true;
+        case 'kb-learn':
+            this._learnKbTopic?.(cmd.topic, cmd.academic, cmd.depth);
             return true;
         case 'kb-guide':
             this._generateKbGuide?.(cmd.topic);

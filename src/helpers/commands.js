@@ -170,6 +170,16 @@ export function parseCommand(text, tabs) {
     const kbProc = /^process\s+(\S+)$/i.exec(raw);
     if (kbProc)
         return { kind: 'kb-process', repo: kbProc[1].trim() };
+    const kbLearn = /^(?:learn|study)\s+(.+)$/i.exec(raw);
+    if (kbLearn) {
+        let rest = kbLearn[1].trim();
+        const academic = /(?:^|\s)--academic(?=\s|$)/i.test(rest);
+        const deep = /(?:^|\s)--deep(?=\s|$)/i.test(rest);
+        const topic = rest.replace(/(?:^|\s)--(?:academic|deep)(?=\s|$)/gi, ' ').replace(/\s+/g, ' ').trim();
+        if (topic)
+            return { kind: 'kb-learn', topic, academic, depth: deep ? 'deep' : 'quick' };
+        return { kind: 'empty' };
+    }
     const kbGuide = /^guide\s+(.+)$/i.exec(raw);
     if (kbGuide)
         return { kind: 'kb-guide', topic: kbGuide[1].trim() };
@@ -279,6 +289,8 @@ export function suggestCommands(rawText, tabs = []) {
             return [{ kind: 'preview', group: 'Knowledge Base', key: 'kb-sync', label: `Sync repo docs: ${cmd.repo}`, desc: 'Refresh QMD collection', cmd }];
         if (cmd.kind === 'kb-process')
             return [{ kind: 'preview', group: 'Knowledge Base', key: 'process', label: `Process repo: ${cmd.repo}`, desc: 'Run full KB passthrough', cmd }];
+        if (cmd.kind === 'kb-learn')
+            return [{ kind: 'preview', group: 'Knowledge Base', key: 'learn', label: `Research & document: ${cmd.topic}`, desc: `Web + vault cross-check → inbox/${cmd.academic ? ' (academic)' : ''}`, cmd }];
         if (cmd.kind === 'kb-guide')
             return [{ kind: 'preview', group: 'Knowledge Base', key: 'guide', label: `Generate guide: ${cmd.topic}`, desc: 'Draft How-To in inbox/', cmd }];
         if (cmd.kind === 'focus')

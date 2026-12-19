@@ -2428,6 +2428,35 @@ const ClaudeFeatures = {
             });
     },
 
+    _learnKbTopic(topic, academic = false, depth = 'quick') {
+        let t = String(topic ?? '').trim();
+        let kb = this._claude.kb;
+        if (!t || kb.maintBusy)
+            return;
+        kb.maintBusy = true;
+        kb.showEmbedLog = true;
+        kb.embedLog = `Researching: ${t}…`;
+        this._openClaudeView('kb');
+        this._updateKbView(this._claudeUi?.kb);
+        this._resizeClaudeTab();
+        this._startKbEmbedPoll();
+        let argv = ['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`,
+            'learn', t, '--depth', depth === 'deep' ? 'deep' : 'quick', '--out', 'inbox'];
+        if (academic) argv.push('--academic');
+        run(argv, { timeoutS: 300, procs: this._claude.procs }, (r) => {
+            if (this._destroyed) return;
+            kb.maintBusy = false;
+            this._stopKbEmbedPoll();
+            this._pollKbEmbedLog();
+            if (r.ok) {
+                kb.sub = 'inbox';
+                this._pushAlert({ kind: 'kb-learn', icon: 'object-select-symbolic', color: SYS.green,
+                    title: 'dev-kb', value: 'Research notes saved to inbox', ms: ALERT_MS });
+            }
+            this._loadKbState(true);
+        });
+    },
+
     _processKbRepo(target = 'all', customSteps = null) {
         let kb = this._claude.kb;
         if (kb.maintBusy)
