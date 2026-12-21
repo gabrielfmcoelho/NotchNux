@@ -1,13 +1,14 @@
 // Run: gjs -m tests/kb-check.js  (exit 1 on the first failure)
+import GLib from 'gi://GLib';
+
 import {
-    KB_VAULT_NAME, obsidianOpenUri, obsidianGraphUri,
-    slugifyKb, formatQuickCaptureMarkdown, parseLintCounts,
-    parseIndexCounts, searchKbIndex, distillerStatusLabel, parseKbState,
-    parseQmdStatusCounts, parseAskResponse, extractRepoNames,
+    KB_VAULT_NAME, KB_SCHEMA, obsidianOpenUri, obsidianGraphUri,
+    searchKbNotes, distillerStatusLabel, parseKbState, resolveKbBin,
+    parseAskResponse,
     buildProcessArgs, parseInsightsPayload, formatProviderStatus,
     normalizeTask, formatTaskBadge, taskSignature,
     formatProcessButtonLabel, filterAndSortRepos,
-    parseConfigEnv, repoHubPath, parseInboxMeta, filterVisibleTasks,
+    repoHubPath, filterVisibleTasks,
     markdownToPango, KB_CHAT_STARTERS,
 } from '../src/helpers/kb.js';
 
@@ -26,29 +27,41 @@ eq(obsidianOpenUri(KB_VAULT_NAME, 'daily/2026-12-18'), 'obsidian://open?vault=de
 eq(obsidianGraphUri(KB_VAULT_NAME, false), 'obsidian://open?vault=dev-kb', 'graph fallback uri');
 eq(obsidianGraphUri(KB_VAULT_NAME, true), 'obsidian://advanced-uri?vault=dev-kb&commandid=graph%3Aopen', 'graph advanced uri');
 
-eq(slugifyKb('Atenção: Erro 401 no Gestor!'), 'atencao-erro-401-no-gestor', 'slugify diacritics');
-const md = formatQuickCaptureMarkdown('Testar fallback do agy CLI', '2026-12-18');
-ok(md.includes('distiller: notchnux-quick') && md.includes('updated: 2026-12-18') && md.includes('# Testar fallback do agy CLI'), 'quick capture frontmatter');
+// dev-kb contract (schema 1): everything the tab knows about the vault comes from `kb-maintain status --json`.
+const statusSample = parseInsightsPayload(JSON.stringify({
+    schema: 1,
+    paths: { vault: '/v', cache: '/c', tasks_json: '/c/tasks.json', job_status_json: '/c/job-status.json', job_log: '/c/logs/job-latest.log' },
+    inbox: [{ file: '2026-12-21-cookie.md', title: 'Cookie Secure em HTTP', type: 'pitfall', repo: 'front', scope: 'sead', updates: 'cookie-existing' }, 'garbage'],
+    notes: [
+        { folder: 'pitfalls', stem: 'kc-clock-drift', title: 'Clock drift Keycloak', meta: 'sead/reviewed', tags: ['keycloak'], summary: 'iat in the future' },
+        { folder: 'questions', stem: 'q-swap', title: 'Enable zram?', meta: 'cross-repo/auto-draft', tags: [], summary: 'check 12 GiB RAM' },
+        { title: 'no stem: dropped' },
+    ],
+    obsidian: { advanced_uri: true },
+    counts: { inbox: 7, questions: 2 },
+    lint: { stale: 3 },
+    qmd_ok: true,
+    providers: { claude: { ready: false, cooldown_min: 12 }, agy: { ready: true, cooldown_min: 0 } },
+}));
+eq(KB_SCHEMA, 1, 'supported contract version');
+eq(statusSample.schema, 1, 'status schema');
+eq(statusSample.paths.tasks_json, '/c/tasks.json', 'status paths');
+eq(statusSample.inbox, [{ file: '2026-12-21-cookie.md', title: 'Cookie Secure em HTTP', type: 'pitfall', repo: 'front', scope: 'sead', updates: 'cookie-existing' }], 'status inbox entries are normalized and garbage dropped');
+eq(statusSample.notes.length, 2, 'status notes without a stem are dropped');
+eq(statusSample.advanced_uri, true, 'status obsidian plugin flag');
+const emptyStatus = parseInsightsPayload('not json');
+eq([emptyStatus.schema, emptyStatus.paths, emptyStatus.inbox, emptyStatus.notes, emptyStatus.advanced_uri], [0, {}, [], [], false], 'status defaults when dev-kb is absent or broken');
 
-const lintSample = `
-- **Total de notas:** 46
-- **Links quebrados:** 0
-- **Notas órfãs:** 1
-- **Notas possivelmente desatualizadas (stale):** 3
-- **Rascunhos no inbox:** 2
-`;
-eq(parseLintCounts(lintSample), { total: 46, broken: 0, orphans: 1, stale: 3, inbox: 2 }, 'parseLintCounts');
+const hits = searchKbNotes(statusSample.notes, 'keycloak drift');
+eq(hits.length, 1, 'searchKbNotes hits');
+eq([hits[0].stem, hits[0].meta, hits[0].summary], ['kc-clock-drift', 'sead/reviewed', 'iat in the future'], 'searchKbNotes hit fields');
+eq(searchKbNotes(statusSample.notes, 'zzzz').length, 0, 'searchKbNotes no hit');
+eq(searchKbNotes(statusSample.notes, 'KEYCLOAK')[0].stem, 'kc-clock-drift', 'searchKbNotes matches tags, case-insensitive');
 
-const idxSample = `
-## Armadilhas Conhecidas (\`pitfalls/\`) (1)
-- [[kc-clock-drift|Clock drift Keycloak]] (\`sead/reviewed\`) \`#keycloak\` — iat in the future
-## Questões Abertas (\`questions/\`) (1)
-- [[q-swap|Enable zram?]] (\`cross-repo/auto-draft\`) — check 12 GiB RAM
-`;
-const hits = searchKbIndex(idxSample, 'keycloak drift');
-eq(hits.length, 1, 'searchKbIndex hits');
-eq(hits[0].stem, 'kc-clock-drift', 'searchKbIndex stem');
-eq(searchKbIndex(idxSample, 'zzzz').length, 0, 'searchKbIndex no hit');
+// Binaries: PATH first, then ~/.local/bin; null when dev-kb is not installed (the KB view is hidden).
+eq(resolveKbBin('kb-maintain', () => '/usr/bin/kb-maintain', () => true, '/home/u'), '/usr/bin/kb-maintain', 'resolveKbBin prefers PATH');
+eq(resolveKbBin('kb-maintain', () => null, p => p === '/home/u/.local/bin/kb-maintain', '/home/u'), '/home/u/.local/bin/kb-maintain', 'resolveKbBin falls back to ~/.local/bin');
+eq(resolveKbBin('kb-maintain', () => null, () => false, '/home/u'), null, 'resolveKbBin null when absent');
 
 eq(distillerStatusLabel({ claude: 100 }, 200).provider, 'claude', 'distiller claude ready');
 eq(distillerStatusLabel({ claude: 500, agy: 100 }, 200).provider, 'agy', 'distiller agy failover');
@@ -59,22 +72,35 @@ const st = parseKbState({
         a: { status: 'active', repo: 'gestor-v2', updated_at: '2026-12-18T12:00:00' },
         b: { status: 'done', repo: 'Bridge', updated_at: '2026-12-18T11:00:00' },
     },
-    indexMd: idxSample,
-    inboxFiles: ['2026-12-18-foo.md', 'ignore.txt'],
-    lintMd: lintSample,
-    cooldownObj: { claude: 500, agy: 100 },
-    qmdOk: true,
-    qmdMemBytes: 42 * 1024 * 1024,
-    hasAdvancedUri: true,
+    status: statusSample,
     nowSec: 200,
 });
-eq(st.counts, { activeTasks: 1, inbox: 1, openQuestions: 1, stale: 3 }, 'parseKbState counts');
-eq(st.qmd, { ok: true, memMb: 42 }, 'parseKbState qmd');
-eq(st.distiller.provider, 'agy', 'parseKbState distiller');
+eq(st.counts, { activeTasks: 1, inbox: 7, openQuestions: 2, stale: 3 }, 'parseKbState counts come from status');
+eq(st.qmd, { ok: true }, 'parseKbState qmd');
+eq(st.distiller.provider, 'agy', 'parseKbState distiller (claude cooling down, agy ready)');
 eq(st.hasAdvancedUri, true, 'parseKbState advanced uri');
+eq(st.inbox.map(d => d.file), ['2026-12-21-cookie.md'], 'parseKbState inbox entries');
+const stAbsent = parseKbState({ tasksObj: {}, status: null, nowSec: 200 });
+eq([stAbsent.counts, stAbsent.inbox, stAbsent.qmd.ok], [{ activeTasks: 0, inbox: 0, openQuestions: 0, stale: 0 }, [], false], 'parseKbState renders empty when status is unavailable');
 
-eq(parseQmdStatusCounts('Total: 1226 files indexed\nVectors: 372 embedded\nPending: 1112 need embedding'),
-    { total: 1226, vectors: 372, pending: 1112 }, 'parseQmdStatusCounts');
+// A real tasks.json written by dev-kb (copied fixture, regenerate when the contract changes).
+const fixtureDir = GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]);
+const [, fxBytes] = GLib.file_get_contents(`${fixtureDir}/fixtures/kb-tasks-v1.json`);
+const fx = JSON.parse(new TextDecoder().decode(fxBytes));
+const midNow = Math.floor(Date.parse(Object.values(fx.mid_run)[0].updated_at) / 1000);
+const fxMid = parseKbState({ tasksObj: fx.mid_run, nowSec: midNow });
+eq(fxMid.counts.activeTasks, 1, 'fixture: one active task mid-run');
+eq(fxMid.tasks[0].badge.label, 'Run 1/4', 'fixture: step progress badge');
+eq(fxMid.tasks[0].currentStep, 'Update NotchNux', 'fixture: current step');
+ok(fxMid.tasks[0].repoLabel.includes('fake-repo (feat/test)') && fxMid.tasks[0].repoLabel.includes('NotchNux'), `fixture: touched repos label: ${fxMid.tasks[0].repoLabel}`);
+eq([fxMid.tasks[0].artifactsCount, fxMid.tasks[0].commitCount], [1, 1], 'fixture: artifact and commit counts');
+const fxFinal = parseKbState({ tasksObj: fx.final, nowSec: midNow + 3600 });
+const fxById = Object.fromEntries(fxFinal.tasks.map(t => [t.session_id, t]));
+eq(fxFinal.counts.activeTasks, 0, 'fixture: no active task at the end');
+eq(fxById['sess-lifecycle-001'].badge.label, 'Done', 'fixture: done badge');
+ok(fxById['sess-lifecycle-001'].title.startsWith('Completed Task Tracking v2'), 'fixture: done task shows the distilled summary');
+eq([fxById['sess-cancel-002'].badge.label, fxById['sess-error-003'].badge.label], ['Canceled', 'Error'], 'fixture: canceled and error badges');
+ok(!('sess-phantom-004' in fxById) && !('sess-stale-active-005' in fxById), 'fixture: phantom sessions are filtered out');
 const askOk = parseAskResponse('{"answer":"Use kb-lint.","provider":"agy-agentic","sources":[{"title":"Workflows","collection":"kb","uri":"obsidian://open?vault=dev-kb&file=concepts/dev-kb-workflows","reason":"Documents kb-lint"}],"steps":["Read concepts/dev-kb-workflows.md"]}');
 eq(askOk.provider, 'agy-agentic', 'parseAskResponse provider');
 eq(askOk.sources.length, 1, 'parseAskResponse sources');
@@ -82,10 +108,6 @@ eq(askOk.sources[0].reason, 'Documents kb-lint', 'parseAskResponse source reason
 eq(askOk.steps, ['Read concepts/dev-kb-workflows.md'], 'parseAskResponse steps');
 eq(parseAskResponse('').provider, 'error', 'parseAskResponse empty');
 eq(parseAskResponse('').steps, [], 'parseAskResponse empty steps');
-eq(extractRepoNames('## Repositórios (`repos/`) (2)\n- [[gestor-v2|gestor-v2]]\n- [[Bridge|Bridge]]\n## Inbox (`inbox/`) (1)\n- [[draft]]'),
-    ['Bridge', 'gestor-v2'], 'extractRepoNames');
-eq(parseIndexCounts('## Guias & How-Tos (`guides/`) (4)\n## Armadilhas Conhecidas (`pitfalls/`) (1)').guides,
-    4, 'parseIndexCounts guides');
 eq(buildProcessArgs('NotchNux', ['sync', 'bogus', 'analyze']), ['process', 'NotchNux', '--steps', 'sync,analyze'], 'buildProcessArgs filters invalid');
 eq(buildProcessArgs('', []), ['process', 'all', '--steps', 'sync,embed,lint'], 'buildProcessArgs defaults');
 const ins = parseInsightsPayload('{"counts":{"guides":4},"lint":{"broken":0},"qmd":{"ok":true,"vectors":99,"collections":{"kb":10}},"providers":{"claude":{"ready":false,"cooldown_min":12},"agy":{"ready":true,"cooldown_min":0}}}');
@@ -192,12 +214,9 @@ eq(filterAndSortRepos(sampleRepos, 'unanalyzed', '').map(r => r.name), ['gamma',
 eq(filterAndSortRepos(sampleRepos, 'analyzed', '').map(r => r.name), ['beta'], 'filter analyzed');
 eq(filterAndSortRepos(sampleRepos, 'all', 'sead').map(r => r.name), ['gamma', 'beta'], 'filter query');
 
-// New helpers: parseConfigEnv, repoHubPath (flat SEAD), parseInboxMeta, filterVisibleTasks
-eq(parseConfigEnv('# comment\nKB_VAULT="/tmp/kb"\nKB_NOTCHNUX=0\n'), { KB_VAULT: '/tmp/kb', KB_NOTCHNUX: '0' }, 'parseConfigEnv');
+// repoHubPath (flat SEAD) and filterVisibleTasks
 eq(repoHubPath({ name: 'gestor-v2', domain: 'sead', product: 'gestor' }), 'repos/sead/gestor-v2', 'repoHubPath flat SEAD layout');
 eq(repoHubPath({ name: 'NotchNux', domain: 'tools', product: '' }), 'repos/tools/NotchNux', 'repoHubPath tools layout');
-const im = parseInboxMeta('2026-12-19-redis-timeout.md', '---\ntype: pitfall\nscope: sead\nrepos:\n  - gestor-v2\n---\n\n# Timeout no Redis\n');
-eq(im, { file: '2026-12-19-redis-timeout.md', title: 'Timeout no Redis', type: 'pitfall', repo: 'gestor-v2', scope: 'sead' }, 'parseInboxMeta block YAML');
 const fvt = filterVisibleTasks({
     't-empty': { session_id: 't-empty', status: 'active', phase: 'planning', updated_at: '2026-12-18T23:28:00Z' },
     't-trivial': { session_id: 't-trivial', status: 'active', phase: 'planning', initial_prompt: 'look', updated_at: '2026-12-18T23:29:00Z' },

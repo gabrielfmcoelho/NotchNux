@@ -832,6 +832,8 @@ const ClaudeFeatures = {
         let seg = new St.BoxLayout({ style_class: 'nook-segmented', x_align: Clutter.ActorAlign.START });
         let segBtns = {};
         for (let [id, label] of CLAUDE_VIEWS) {
+            if (id === 'kb' && !this._kbAvailable())
+                continue;   // dev-kb is optional: no kb-maintain, no KB view
             let b = new St.Button({ style_class: 'nook-segment', label, can_focus: true });
             b.connect('clicked', () => this._openClaudeView(id));
             seg.add_child(b);
@@ -1002,6 +1004,11 @@ const ClaudeFeatures = {
 
     // Switch views (and open the Claude tab if it isn't up).
     _openClaudeView(id) {
+        if (id === 'kb' && !this._kbAvailable()) {
+            this._pushAlert({ kind: 'kb-err', icon: 'dialog-information-symbolic', color: SYS.orange,
+                title: 'dev-kb', value: 'Not installed (kb-maintain not found)', ms: 4000 });
+            return;
+        }
         if (id === 'mcp' || id === 'rules' || id === 'plugins') {
             this._claudeView = 'setup';
             this._claudeSetupSub = id;
@@ -1037,6 +1044,8 @@ const ClaudeFeatures = {
         let c = this._claude;
 
         let view = this._claudeView ??= 'sessions';
+        if (view === 'kb' && !this._kbAvailable())
+            this._claudeView = view = 'sessions';
         if (view === 'mcp' || view === 'rules' || view === 'plugins') {
             this._claudeSetupSub = view;
             this._claudeView = view = 'setup';

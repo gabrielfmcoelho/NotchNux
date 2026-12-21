@@ -9,12 +9,12 @@ import St from 'gi://St';
 
 import { run } from '../helpers/proc.js';
 import {
-    KB_VAULT_NAME, KB_CHAT_STARTERS, obsidianOpenUri, obsidianGraphUri,
-    searchKbIndex, parseKbState, filterVisibleTasks,
-    parseAskResponse, extractRepoNames, buildProcessArgs,
+    KB_VAULT_NAME, KB_SCHEMA, KB_CHAT_STARTERS, obsidianOpenUri, obsidianGraphUri,
+    searchKbNotes, parseKbState, filterVisibleTasks, resolveKbBin,
+    parseAskResponse, buildProcessArgs,
     parseInsightsPayload, formatProviderStatus,
     normalizeTask, taskSignature, formatProcessButtonLabel,
-    filterAndSortRepos, parseConfigEnv, repoHubPath, parseInboxMeta,
+    filterAndSortRepos, repoHubPath,
     markdownToPango,
 } from '../helpers/kb.js';
 import { readTextAsync } from '../helpers/productivity.js';
@@ -28,47 +28,16 @@ const HOME_DIR = GLib.get_home_dir();
 const ALERT_MS = 4000;
 const CONFIRM_MS = 3000;
 const read = (path, cancellable) => new Promise(resolve => readTextAsync(path, cancellable, resolve));
-
-function listMdDirAsync(dirPath, cancellable) {
-    return new Promise((resolve) => {
-        try {
-            const dir = Gio.File.new_for_path(dirPath);
-            dir.enumerate_children_async(
-                'standard::name,standard::type',
-                Gio.FileQueryInfoFlags.NONE,
-                GLib.PRIORITY_DEFAULT,
-                cancellable ?? null,
-                (src, res) => {
-                    try {
-                        const en = src.enumerate_children_finish(res);
-                        const names = [];
-                        let info;
-                        while ((info = en.next_file(null)) !== null) {
-                            const n = info.get_name();
-                            if (n.endsWith('.md'))
-                                names.push(n);
-                        }
-                        en.close(null);
-                        resolve(names);
-                    } catch (e) {
-                        resolve([]);
-                    }
-                },
-            );
-        } catch (e) {
-            resolve([]);
-        }
-    });
-}
+// dev-kb binaries: PATH, then ~/.local/bin. Unresolved names are passed through so run() reports the failure.
+const kbBinPath = name => resolveKbBin(name, n => GLib.find_program_in_path(n), p => GLib.file_test(p, GLib.FileTest.IS_EXECUTABLE), HOME_DIR);
+const kbBin = name => kbBinPath(name) || name;
 
 function defaultKbState() {
     return {
         sub: 'chat',
         query: '',
         repoQuery: '',
-        indexMd: '',
         state: null,
-        inboxMeta: new Map(),
         loading: false,
         loadSeq: 0,
         at: 0,
@@ -93,8 +62,7 @@ function defaultKbState() {
         armedProcessAll: false,
         armedStopJob: false,
         armTimer: 0,
-        vaultPath: `${HOME_DIR}/Projetos/pessoal/${KB_VAULT_NAME}`,
-        cachePath: `${HOME_DIR}/.cache/${KB_VAULT_NAME}`,
+        paths: {},   // from `kb-maintain status --json`; empty until the first status arrives
     };
 }
 
@@ -284,7 +252,7 @@ const KbFeatures = {
             ui.typeahead.visible = false;
             return;
         }
-        let hits = searchKbIndex(kb.indexMd, q, 4);
+        let hits = searchKbNotes(kb.insights?.notes, q, 4);
         if (!hits.length) {
             ui.typeahead.visible = false;
             return;
@@ -303,11 +271,11 @@ const KbFeatures = {
     },
 
     _kbPaths() {
-        let kb = this._claude?.kb;
-        return {
-            vault: kb?.vaultPath || `${HOME_DIR}/Projetos/pessoal/${KB_VAULT_NAME}`,
-            cache: kb?.cachePath || `${HOME_DIR}/.cache/${KB_VAULT_NAME}`,
-        };
+        return this._claude?.kb?.paths || {};
+    },
+
+    _kbAvailable() {
+        return kbBinPath('kb-maintain') !== null;
     },
 
     _openObsidianUri(uri) {
@@ -323,12 +291,7 @@ const KbFeatures = {
     },
 
     _openKbGraph() {
-        let hasAdv = Boolean(this._claude.kb.state?.hasAdvancedUri);
-        if (!this._claude.kb.state) {
-            let { vault } = this._kbPaths();
-            hasAdv = Gio.File.new_for_path(`${vault}/.obsidian/plugins/obsidian-advanced-uri/main.js`).query_exists(null);
-        }
-        this._openObsidianUri(obsidianGraphUri(KB_VAULT_NAME, hasAdv));
+        this._openObsidianUri(obsidianGraphUri(KB_VAULT_NAME, Boolean(this._claude.kb.state?.hasAdvancedUri)));
     },
 
     _openKbDaily() {
@@ -366,7 +329,7 @@ const KbFeatures = {
         let kb = this._claude.kb;
         if (!t || kb.maintBusy) return;
         this._markKbJobLaunched(`Generating guide: ${t}…`);
-        run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'generate-guide', t, '--out', 'inbox'],
+        run(['nice', '-n', '15', 'ionice', '-c', '3', kbBin('kb-maintain'), 'generate-guide', t, '--out', 'inbox'],
             { timeoutS: 180, procs: this._claude.procs }, (r) => {
                 if (this._destroyed) return;
                 kb.maintBusy = false;
@@ -390,7 +353,7 @@ const KbFeatures = {
         if (!t || kb.maintBusy) return;
         this._openClaudeView('kb');
         this._markKbJobLaunched(`Researching: ${t}…`);
-        let argv = ['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`,
+        let argv = ['nice', '-n', '15', 'ionice', '-c', '3', kbBin('kb-maintain'),
             'learn', t, '--depth', depth === 'deep' ? 'deep' : 'quick', '--out', 'inbox', '--json'];
         if (academic) argv.push('--academic');
         run(argv, { timeoutS: 300, procs: this._claude.procs }, (r) => {
@@ -428,7 +391,7 @@ const KbFeatures = {
         let args = buildProcessArgs(target, stepKeys, maxRepos);
         this._openClaudeView('kb');
         this._markKbJobLaunched(`Starting kb-maintain ${args.join(' ')}…`);
-        run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, ...args],
+        run(['nice', '-n', '15', 'ionice', '-c', '3', kbBin('kb-maintain'), ...args],
             { timeoutS: 3600, procs: this._claude.procs }, (r) => {
                 if (this._destroyed) return;
                 kb.maintBusy = false;
@@ -443,7 +406,7 @@ const KbFeatures = {
     },
 
     _reindexKb() {
-        run([`${HOME_DIR}/.local/bin/kb-reindex`, '--sync-repo-docs'], { timeoutS: 120, procs: this._claude.procs }, (r) => {
+        run([kbBin('kb-reindex'), '--sync-repo-docs'], { timeoutS: 120, procs: this._claude.procs }, (r) => {
             if (this._destroyed) return;
             this._pushAlert({ kind: 'kb-reidx-done', icon: r.ok ? 'object-select-symbolic' : 'dialog-warning-symbolic',
                 color: r.ok ? SYS.green : SYS.red, title: 'dev-kb',
@@ -455,7 +418,7 @@ const KbFeatures = {
     _pushKb() {
         this._pushAlert({ kind: 'kb-push', icon: 'view-refresh-symbolic', color: accentHex(),
             title: 'dev-kb', value: 'Pushing dev-kb…', ms: 2500 });
-        run([`${HOME_DIR}/.local/bin/kb-maintain`, 'push'], { timeoutS: 45, procs: this._claude.procs }, (r) => {
+        run([kbBin('kb-maintain'), 'push'], { timeoutS: 45, procs: this._claude.procs }, (r) => {
             if (this._destroyed) return;
             this._pushAlert({ kind: 'kb-push-done', icon: r.ok ? 'object-select-symbolic' : 'dialog-warning-symbolic',
                 color: r.ok ? SYS.green : SYS.red, title: 'dev-kb',
@@ -465,7 +428,7 @@ const KbFeatures = {
     },
 
     _resetKbCooldown() {
-        run([`${HOME_DIR}/.local/bin/kb-maintain`, 'reset-cooldown'], { timeoutS: 10, procs: this._claude.procs }, () => {
+        run([kbBin('kb-maintain'), 'reset-cooldown'], { timeoutS: 10, procs: this._claude.procs }, () => {
             if (!this._destroyed) this._loadKbState(true);
         });
     },
@@ -480,7 +443,7 @@ const KbFeatures = {
         }
         this._clearKbArmTimer();
         kb.armedStopJob = false;
-        run([`${HOME_DIR}/.local/bin/kb-maintain`, 'cancel'], { timeoutS: 10, procs: this._claude.procs }, () => {
+        run([kbBin('kb-maintain'), 'cancel'], { timeoutS: 10, procs: this._claude.procs }, () => {
             if (this._destroyed) return;
             kb.maintBusy = false;
             this._stopKbEmbedPoll();
@@ -500,7 +463,7 @@ const KbFeatures = {
     _kbQuickCapture(bodyText) {
         let body = String(bodyText ?? '').trim();
         if (!body) return;
-        run([`${HOME_DIR}/.local/bin/kb-maintain`, 'capture', body], { timeoutS: 45, procs: this._claude.procs }, (r) => {
+        run([kbBin('kb-maintain'), 'capture', body], { timeoutS: 45, procs: this._claude.procs }, (r) => {
             if (this._destroyed) return;
             if (r.ok) {
                 let redacted = [];
@@ -516,7 +479,7 @@ const KbFeatures = {
     },
 
     _promoteKbDraft(fileName) {
-        run([`${HOME_DIR}/.local/bin/kb-maintain`, 'promote', fileName], { timeoutS: 45, procs: this._claude.procs }, (r) => {
+        run([kbBin('kb-maintain'), 'promote', fileName], { timeoutS: 45, procs: this._claude.procs }, (r) => {
             if (this._destroyed) return;
             let val = r.ok ? 'Promoted & reviewed' : 'Promote failed';
             if (r.ok) {
@@ -529,7 +492,7 @@ const KbFeatures = {
     },
 
     _runKbLint() {
-        run([`${HOME_DIR}/.local/bin/kb-lint`], { timeoutS: 60, procs: this._claude.procs }, (r) => {
+        run([kbBin('kb-lint')], { timeoutS: 60, procs: this._claude.procs }, (r) => {
             if (this._destroyed) return;
             this._pushAlert({ kind: 'kb-lint-done', icon: r.ok ? 'object-select-symbolic' : 'dialog-warning-symbolic',
                 color: r.ok ? SYS.green : SYS.red, title: 'dev-kb', value: r.ok ? 'Lint complete' : 'Lint failed', ms: 3000 });
@@ -556,8 +519,9 @@ const KbFeatures = {
     _pollKbTasksOnly() {
         let kb = this._claude?.kb;
         if (!kb || this._destroyed || !kb.state) return;
-        let { cache } = this._kbPaths();
-        read(`${cache}/tasks.json`, this._claude.cancellable).then((tasksRaw) => {
+        let tasksPath = this._kbPaths().tasks_json;
+        if (!tasksPath) return;
+        read(tasksPath, this._claude.cancellable).then((tasksRaw) => {
             if (this._destroyed || !this._claude?.kb?.state) return;
             let obj = {};
             try { obj = JSON.parse(tasksRaw || '{}'); } catch (e) { return; }
@@ -586,14 +550,12 @@ const KbFeatures = {
     },
 
     _kbLogPath() {
-        let { cache } = this._kbPaths();
-        let j = `${cache}/logs/job-latest.log`;
-        return GLib.file_test(j, GLib.FileTest.EXISTS) ? j : `${cache}/logs/embed-latest.log`;
+        return this._kbPaths().job_log || '';
     },
 
     _openKbEmbedLog() {
         let logPath = this._kbLogPath();
-        if (!GLib.file_test(logPath, GLib.FileTest.EXISTS)) {
+        if (!logPath || !GLib.file_test(logPath, GLib.FileTest.EXISTS)) {
             this._pushAlert({ kind: 'kb-log', icon: 'dialog-information-symbolic', color: SYS.orange,
                 title: 'dev-kb', value: 'No job log yet', ms: 2500 });
             return;
@@ -602,9 +564,9 @@ const KbFeatures = {
     },
 
     _pollKbEmbedLog() {
-        let { cache } = this._kbPaths();
         let logPath = this._kbLogPath();
-        let statusPath = `${cache}/job-status.json`;
+        let statusPath = this._kbPaths().job_status_json;
+        if (!statusPath || !logPath) return;
         read(statusPath, this._claude.cancellable).then((rawSt) => {
             if (this._destroyed || !this._claude?.kb) return;
             let kb = this._claude.kb;
@@ -669,7 +631,7 @@ const KbFeatures = {
         let kb = this._claude.kb;
         if (kb.maintBusy) return;
         this._markKbJobLaunched(`Starting kb-maintain embed ${target}${force ? ' --force' : ''}…`);
-        let argv = ['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'embed', target];
+        let argv = ['nice', '-n', '15', 'ionice', '-c', '3', kbBin('kb-maintain'), 'embed', target];
         if (force) argv.push('--force');
         run(argv, { timeoutS: 3600, procs: this._claude.procs }, () => {
             if (this._destroyed) return;
@@ -684,7 +646,7 @@ const KbFeatures = {
         let kb = this._claude.kb;
         if (kb.maintBusy) return;
         this._markKbJobLaunched('Syncing KB (reindex · lint · embed)…');
-        run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'sync'],
+        run(['nice', '-n', '15', 'ionice', '-c', '3', kbBin('kb-maintain'), 'sync'],
             { timeoutS: 3600, procs: this._claude.procs }, (r) => {
                 if (this._destroyed) return;
                 kb.maintBusy = false;
@@ -704,7 +666,7 @@ const KbFeatures = {
         const m = ['stale', 'daily', 'weekly'].includes(mode) ? mode : 'weekly';
         const label = m === 'stale' ? 'Stale review' : (m === 'daily' ? 'Daily summary' : 'Weekly consolidation');
         this._markKbJobLaunched(`Starting ${label.toLowerCase()}…`);
-        run(['nice', '-n', '15', 'ionice', '-c', '3', `${HOME_DIR}/.local/bin/kb-maintain`, 'consolidate', m],
+        run(['nice', '-n', '15', 'ionice', '-c', '3', kbBin('kb-maintain'), 'consolidate', m],
             { timeoutS: 900, procs: this._claude.procs }, (r) => {
                 if (this._destroyed) return;
                 kb.maintBusy = false;
@@ -723,7 +685,7 @@ const KbFeatures = {
         let repo = String(repoArg || '').trim();
         if (!repo) {
             let typed = String(kb.repoQuery || kb.query || '').trim();
-            let known = extractRepoNames(kb.indexMd);
+            let known = (kb.insights?.repos || []).map(r => r.name);
             if (typed && known.includes(typed)) repo = typed;
             else if (kb.state?.tasks?.length)
                 repo = String(kb.state.tasks.find(t => t.repo && known.includes(t.repo))?.repo || '');
@@ -733,7 +695,7 @@ const KbFeatures = {
                 title: 'dev-kb', value: 'Use: kb-sync <repo>', ms: 3500 });
             return;
         }
-        run([`${HOME_DIR}/.local/bin/kb-maintain`, 'sync-repo', repo], { timeoutS: 180, procs: this._claude.procs }, (r) => {
+        run([kbBin('kb-maintain'), 'sync-repo', repo], { timeoutS: 180, procs: this._claude.procs }, (r) => {
             if (this._destroyed) return;
             this._pushAlert({ kind: 'kb-sync-done',
                 icon: r.ok ? 'object-select-symbolic' : 'dialog-warning-symbolic',
@@ -762,7 +724,7 @@ const KbFeatures = {
         this._resizeClaudeTab();
         this._scrollKbChatBottom();
 
-        const argv = [`${HOME_DIR}/.local/bin/kb-ask`, '--agentic', '--json'];
+        const argv = [kbBin('kb-ask'), '--agentic', '--json'];
         if (history.length)
             argv.push('--history-json', JSON.stringify(history));
         argv.push(q);
@@ -838,16 +800,13 @@ const KbFeatures = {
         }
         this._clearKbArmTimer();
         kb.armedDiscard = null;
-        let { vault } = this._kbPaths();
-        let f = Gio.File.new_for_path(`${vault}/inbox/${fileName}`);
-        try {
-            f.delete(null);
-            run([`${HOME_DIR}/.local/bin/kb-reindex`], { timeoutS: 20, procs: this._claude.procs }, () => {
-                if (!this._destroyed) this._loadKbState(true);
-            });
-        } catch (e) {
-            logError('KB discard failed', e);
-        }
+        run([kbBin('kb-maintain'), 'discard', fileName], { timeoutS: 45, procs: this._claude.procs }, (r) => {
+            if (this._destroyed) return;
+            if (!r.ok)
+                this._pushAlert({ kind: 'kb-err', icon: 'dialog-warning-symbolic', color: SYS.orange,
+                    title: 'dev-kb', value: 'Discard failed', ms: ALERT_MS });
+            this._loadKbState(true);
+        });
     },
 
     _loadKbState(force = false) {
@@ -858,55 +817,26 @@ const KbFeatures = {
         let canc = this._claude.cancellable;
         let safeJson = (s) => { try { return JSON.parse(s || '{}'); } catch (e) { return {}; } };
 
-        read(`${HOME_DIR}/.config/dev-kb/config.env`, canc).then((cfgRaw) => {
-            const cfg = parseConfigEnv(cfgRaw);
-            if (cfg.KB_VAULT) kb.vaultPath = cfg.KB_VAULT.replace(/^~/, HOME_DIR);
-            if (cfg.KB_CACHE_DIR) kb.cachePath = cfg.KB_CACHE_DIR.replace(/^~/, HOME_DIR);
-            let { vault, cache } = this._kbPaths();
-            let checkMaintain = () => new Promise((resolve) => {
-                run([`${HOME_DIR}/.local/bin/kb-maintain`, 'status', '--json'], { timeoutS: 15, procs: this._claude.procs }, (r) => {
-                    resolve(r.ok ? parseInsightsPayload(r.out) : null);
-                });
-            });
-            return Promise.all([
-                read(`${cache}/tasks.json`, canc),
-                read(`${vault}/_index.md`, canc),
-                listMdDirAsync(`${vault}/inbox`, canc),
-                read(`${vault}/.obsidian/plugins/obsidian-advanced-uri/manifest.json`, canc),
-                checkMaintain(),
-            ]).then(async ([tasksRaw, indexMd, inboxFiles, advManifest, statusPayload]) => {
-                if (this._destroyed || seq !== kb.loadSeq) return;
-                const metaMap = new Map();
-                const topInbox = [...inboxFiles].sort().reverse().slice(0, 15);
-                await Promise.all(topInbox.map(async (fn) => {
-                    const raw = await read(`${vault}/inbox/${fn}`, canc);
-                    metaMap.set(fn, parseInboxMeta(fn, (raw || '').slice(0, 900)));
-                }));
+        new Promise((resolve) => {
+            run([kbBin('kb-maintain'), 'status', '--json'], { timeoutS: 20, procs: this._claude.procs },
+                r => resolve(r.ok ? parseInsightsPayload(r.out) : null));
+        }).then((status) => {
+            if (this._destroyed || seq !== kb.loadSeq) return null;
+            if (status) {
+                kb.paths = status.paths;
+                kb.vec = status;
+                kb.insights = status;
+                if (status.schema !== KB_SCHEMA && !kb.schemaWarned) {
+                    kb.schemaWarned = true;
+                    this._pushAlert({ kind: 'kb-err', icon: 'dialog-warning-symbolic', color: SYS.orange,
+                        title: 'dev-kb', value: `Contract v${status.schema}, expected v${KB_SCHEMA}`, ms: ALERT_MS });
+                }
+            }
+            let tasksPath = kb.paths.tasks_json;
+            return (tasksPath ? read(tasksPath, canc) : Promise.resolve('')).then((tasksRaw) => {
                 if (this._destroyed || seq !== kb.loadSeq) return;
                 kb.at = Date.now();
-                kb.indexMd = indexMd || '';
-                kb.inboxMeta = metaMap;
-                kb.vec = statusPayload || kb.vec;
-                kb.insights = statusPayload || kb.insights;
-                const staleCnt = statusPayload?.lint?.stale ?? 0;
-                const fakeLint = staleCnt > 0 ? `desatualizadas (stale):** ${staleCnt}` : '';
-                const openQ = statusPayload?.counts?.questions ?? 0;
-                kb.state = parseKbState({
-                    tasksObj: safeJson(tasksRaw),
-                    indexMd: kb.indexMd,
-                    inboxFiles,
-                    lintMd: fakeLint,
-                    openQuestionsCount: openQ,
-                    cooldownObj: statusPayload?.providers
-                        ? {
-                            claude: statusPayload.providers.claude?.ready ? 0 : Math.floor(Date.now() / 1000) + (statusPayload.providers.claude?.cooldown_min || 1) * 60,
-                            agy: statusPayload.providers.agy?.ready ? 0 : Math.floor(Date.now() / 1000) + (statusPayload.providers.agy?.cooldown_min || 1) * 60,
-                        }
-                        : {},
-                    qmdOk: Boolean(statusPayload?.qmd_ok),
-                    qmdMemBytes: 0,
-                    hasAdvancedUri: Boolean(advManifest),
-                });
+                kb.state = parseKbState({ tasksObj: safeJson(tasksRaw), status: kb.insights });
                 if (this._activeTab === 'claude' && this._claudeView === 'kb') {
                     this._updateKbView(this._claudeUi?.kb);
                     this._resizeClaudeTab();
@@ -1396,12 +1326,12 @@ const KbFeatures = {
             ui.list.add_child(text('Inbox is clean!', 'nook-card-meta'));
             return;
         }
-        for (let fn of st.inbox.slice(0, 12)) {
-            const meta = kb.inboxMeta?.get(fn) || parseInboxMeta(fn, '');
+        for (let meta of st.inbox.slice(0, 12)) {
+            const fn = meta.file;
             let row = new St.BoxLayout({ style_class: 'nn-claude-row', x_expand: true, style: 'spacing: 6px; padding: 6px 8px; margin-bottom: 4px;' });
             let col = new St.BoxLayout({ ...VERTICAL, x_expand: true, style: 'spacing: 2px;' });
             col.add_child(text(String(meta.title).slice(0, 62), 'nn-claude-name'));
-            col.add_child(text([meta.type, meta.repo || meta.scope].filter(Boolean).join(' · ') || 'draft', 'nook-card-meta'));
+            col.add_child(text([meta.updates ? `update → ${meta.updates}` : meta.type, meta.repo || meta.scope].filter(Boolean).join(' · ') || 'draft', 'nook-card-meta'));
             row.add_child(col);
             let openB = new St.Button({ style_class: 'nn-chip-subtle', label: 'Open', can_focus: true });
             openB.connect('clicked', () => this._openObsidianUri(obsidianOpenUri(KB_VAULT_NAME, `inbox/${fn}`)));

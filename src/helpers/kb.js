@@ -2,7 +2,8 @@
 // Tested directly under `gjs -m tests/kb-check.js`.
 
 export const KB_VAULT_NAME = 'dev-kb';
-export const KB_QMD_URL = 'http://127.0.0.1:8181';
+// Version of the dev-kb contract this code understands (dev-setup-profile/docs/kb-notchnux-contract.md).
+export const KB_SCHEMA = 1;
 
 export const KB_CHAT_STARTERS = [
     'Como e quando o dev-kb é populado?',
@@ -41,100 +42,6 @@ export function obsidianGraphUri(vault = KB_VAULT_NAME, hasAdvancedUri = false) 
     if (hasAdvancedUri)
         return `obsidian://advanced-uri?vault=${v}&commandid=${encodeURIComponent('graph:open')}`;
     return `obsidian://open?vault=${v}`;
-}
-
-export function slugifyKb(text) {
-    const s = String(text ?? '')
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 56);
-    return s || 'quick-note';
-}
-
-export function formatQuickCaptureMarkdown(text, dateIso = '2026-01-01') {
-    const body = String(text ?? '').trim();
-    const title = body.split('\n')[0].slice(0, 80) || 'Quick capture';
-    const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(String(dateIso)) ? String(dateIso) : '2026-01-01';
-    return [
-        '---',
-        'type: concept',
-        'scope: cross-repo',
-        'repos: []',
-        'status: draft',
-        'verified: auto-draft',
-        'distiller: notchnux-quick',
-        'tags: [quick-capture]',
-        `updated: ${safeDate}`,
-        'sources: []',
-        '---',
-        '',
-        `# ${title}`,
-        '',
-        body,
-        '',
-    ].join('\n');
-}
-
-export function parseLintCounts(lintMd) {
-    const txt = String(lintMd ?? '');
-    const grab = (re) => {
-        const m = re.exec(txt);
-        return m ? parseInt(m[1], 10) : 0;
-    };
-    return {
-        total: grab(/Total de notas:\*\*\s*(\d+)/i),
-        broken: grab(/Links quebrados:\*\*\s*(\d+)/i),
-        orphans: grab(/Notas órfãs:\*\*\s*(\d+)/i),
-        stale: grab(/desatualizadas \(stale\):\*\*\s*(\d+)/i),
-        inbox: grab(/Rascunhos no inbox:\*\*\s*(\d+)/i),
-    };
-}
-
-export function parseIndexCounts(indexMd) {
-    const txt = String(indexMd ?? '');
-    const sectionCount = (header) => {
-        const re = new RegExp(`^##\\s+.*\\(\\x60?${header}/?\\x60?\\)\\s*\\((\\d+)\\)`, 'mi');
-        const m = re.exec(txt);
-        return m ? parseInt(m[1], 10) : 0;
-    };
-    return {
-        guides: sectionCount('guides'),
-        pitfalls: sectionCount('pitfalls'),
-        decisions: sectionCount('decisions'),
-        patterns: sectionCount('patterns'),
-        concepts: sectionCount('concepts'),
-        questions: sectionCount('questions'),
-        repos: sectionCount('repos'),
-        inbox: sectionCount('inbox'),
-    };
-}
-
-export function searchKbIndex(indexMd, query, limit = 8) {
-    const raw = String(query ?? '').trim().toLowerCase();
-    const tokens = raw.split(/\s+/).filter(Boolean);
-    const out = [];
-    for (const line of String(indexMd ?? '').split('\n')) {
-        if (!line.startsWith('- [['))
-            continue;
-        const m = /^- \[\[([^\]|]+)(?:\|([^\]]+))?\]\]\s*(?:\(`([^`]*)`\))?(.*)$/.exec(line);
-        if (!m)
-            continue;
-        const stem = m[1].trim();
-        const title = (m[2] || m[1]).trim();
-        const meta = (m[3] || '').trim();
-        const rest = (m[4] || '').trim();
-        const summary = rest.includes('—') ? rest.split('—').slice(1).join('—').trim() : rest.replace(/`#[^`]+`/g, '').trim();
-        const hay = `${stem} ${title} ${meta} ${rest}`.toLowerCase();
-        if (tokens.length > 0 && !tokens.every(t => hay.includes(t)))
-            continue;
-        const score = tokens.length === 0 ? 1 : tokens.reduce((acc, t) => acc + (title.toLowerCase().includes(t) ? 3 : 1), 0);
-        out.push({ stem, title, meta, summary, score });
-    }
-    out.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
-    return out.slice(0, Math.max(1, limit));
 }
 
 export function distillerStatusLabel(cooldownObj, nowSec = Math.floor(Date.now() / 1000)) {
@@ -275,57 +182,10 @@ export function taskSignature(tasks = []) {
     }).join(';;');
 }
 
-export function parseConfigEnv(raw) {
-    const cfg = {};
-    for (const ln of String(raw ?? '').split('\n')) {
-        const line = ln.trim();
-        if (!line || line.startsWith('#') || !line.includes('='))
-            continue;
-        const idx = line.indexOf('=');
-        const k = line.slice(0, idx).trim();
-        const v = line.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
-        if (k)
-            cfg[k] = v;
-    }
-    return cfg;
-}
-
 export function repoHubPath(r) {
     if (!r || !r.name)
         return '_index';
     return r.domain ? `repos/${r.domain}/${r.name}` : `repos/${r.name}`;
-}
-
-export function parseInboxMeta(filename, content = '') {
-    const fn = String(filename ?? '');
-    const fallbackTitle = fn.replace(/\.md$/i, '').replace(/^\d{4}-\d{2}-\d{2}-/, '').replace(/-/g, ' ');
-    const txt = String(content ?? '');
-    let type = 'concept';
-    let repo = '';
-    let scope = '';
-    let title = fallbackTitle;
-    const fm = /^---\s*\n([\s\S]*?)\n---/.exec(txt);
-    if (fm) {
-        const rawFm = fm[1];
-        const mType = /^type:\s*(\S+)/m.exec(rawFm);
-        if (mType) type = mType[1].trim().replace(/^["']|["']$/g, '');
-        const mScope = /^scope:\s*(\S+)/m.exec(rawFm);
-        if (mScope) scope = mScope[1].trim().replace(/^["']|["']$/g, '');
-        const mRepos = /^repos:\s*\[([^\]]*)\]/m.exec(rawFm);
-        if (mRepos && mRepos[1].trim()) {
-            repo = mRepos[1].split(',')[0].trim().replace(/^["']|["']$/g, '');
-        } else {
-            const mBlock = /^repos:\s*\n\s*-\s*(\S+)/m.exec(rawFm);
-            if (mBlock) repo = mBlock[1].trim().replace(/^["']|["']$/g, '');
-        }
-        const body = txt.slice(fm[0].length);
-        const mH1 = /^#\s+(.+)$/m.exec(body);
-        if (mH1) title = mH1[1].trim();
-    } else {
-        const mH1 = /^#\s+(.+)$/m.exec(txt);
-        if (mH1) title = mH1[1].trim();
-    }
-    return { file: fn, title: title || fallbackTitle, type, repo, scope };
 }
 
 const TRIVIAL_PROMPTS = new Set(['ok', 'okay', 'yes', 'no', 'sim', 'nao', 'não', 'look', 'go', 'continue', 'done', 'thanks', 'thx', 'hi', 'hey', 'oi', 'olá', 'ola', 'ping']);
@@ -363,55 +223,51 @@ export function filterVisibleTasks(tasksObjOrList, nowSec = Math.floor(Date.now(
         .filter(t => (t.status === 'active' && !isStaleActivePhantom(t) && !isNoise(t)) || t.isSubstantial);
 }
 
+// View state from the two things dev-kb exposes: the tasks.json object and a parsed
+// `kb-maintain status --json` payload (null when dev-kb is absent or the call failed).
 export function parseKbState({
     tasksObj = {},
-    indexMd = '',
-    inboxFiles = [],
-    lintMd = '',
-    openQuestionsCount = null,
-    cooldownObj = {},
-    qmdOk = false,
-    qmdMemBytes = 0,
-    hasAdvancedUri = false,
+    status = null,
     nowSec = Math.floor(Date.now() / 1000),
 } = {}) {
+    const s = status || parseInsightsPayload({});
     const taskList = filterVisibleTasks(tasksObj, nowSec);
-    const activeTasks = taskList.filter(t => t.status === 'active');
-    const idxCounts = parseIndexCounts(indexMd);
-    const lintCounts = parseLintCounts(lintMd);
-    const inbox = [...(inboxFiles || [])]
-        .filter(f => typeof f === 'string' && f.endsWith('.md'))
-        .sort()
-        .reverse();
+    const until = p => (p.ready ? 0 : nowSec + (p.cooldown_min || 1) * 60);
     return {
-        qmd: {
-            ok: Boolean(qmdOk),
-            memMb: qmdMemBytes > 0 ? Math.round(qmdMemBytes / (1024 * 1024)) : 0,
-        },
-        distiller: distillerStatusLabel(cooldownObj, nowSec),
-        hasAdvancedUri: Boolean(hasAdvancedUri),
+        qmd: { ok: s.qmd_ok },
+        distiller: distillerStatusLabel({ claude: until(s.providers.claude), agy: until(s.providers.agy) }, nowSec),
+        hasAdvancedUri: s.advanced_uri,
         counts: {
-            activeTasks: activeTasks.length,
-            inbox: inbox.length,
-            openQuestions: openQuestionsCount !== null ? openQuestionsCount : idxCounts.questions,
-            stale: lintCounts.stale,
+            activeTasks: taskList.filter(t => t.status === 'active').length,
+            inbox: s.counts.inbox,
+            openQuestions: s.counts.questions,
+            stale: s.lint.stale,
         },
         tasks: taskList.slice(0, 15),
-        inbox,
+        inbox: s.inbox,
     };
 }
 
-export function parseQmdStatusCounts(text) {
-    const raw = String(text ?? '');
-    const grab = (re) => {
-        const m = re.exec(raw);
-        return m ? parseInt(m[1], 10) : 0;
-    };
-    return {
-        total: grab(/Total:\s*(\d+)/i),
-        vectors: grab(/Vectors:\s*(\d+)/i),
-        pending: grab(/Pending:\s*(\d+)/i),
-    };
+// Instant search over status.notes: every token must match; title matches weigh more.
+export function searchKbNotes(notes, query, limit = 8) {
+    const tokens = String(query ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const out = [];
+    for (const n of notes || []) {
+        const title = n.title.toLowerCase();
+        const hay = `${n.stem} ${title} ${n.meta} ${n.tags.join(' ')} ${n.summary}`.toLowerCase();
+        if (!tokens.every(t => hay.includes(t)))
+            continue;
+        const score = tokens.length === 0 ? 1 : tokens.reduce((acc, t) => acc + (title.includes(t) ? 3 : 1), 0);
+        out.push({ stem: n.stem, title: n.title, meta: n.meta, summary: n.summary, score });
+    }
+    out.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
+    return out.slice(0, Math.max(1, limit));
+}
+
+// Where a dev-kb binary lives: PATH first, then ~/.local/bin. null = dev-kb is not installed.
+export function resolveKbBin(name, findInPath, isExecutable, homeDir) {
+    const local = `${homeDir}/.local/bin/${name}`;
+    return findInPath(name) || (isExecutable(local) ? local : null);
 }
 
 export function parseAskResponse(rawStdout) {
@@ -438,23 +294,6 @@ export function parseAskResponse(rawStdout) {
     } catch (err) {
         return { answer: raw.slice(0, 280), provider: 'error', sources: [], steps: [] };
     }
-}
-
-export function extractRepoNames(indexMd) {
-    const out = [];
-    let inRepos = false;
-    for (const line of String(indexMd ?? '').split('\n')) {
-        if (/^##\s+/.test(line)) {
-            inRepos = /\(`?repos\/?`?\)/i.test(line);
-            continue;
-        }
-        if (!inRepos || !line.startsWith('- [['))
-            continue;
-        const m = /^- \[\[([^\]|]+)/.exec(line);
-        if (m)
-            out.push(m[1].trim());
-    }
-    return [...new Set(out)].sort();
 }
 
 const VALID_PROCESS_STEPS = ['openwiki', 'sync', 'analyze', 'extract', 'guide', 'embed', 'lint'];
@@ -527,7 +366,19 @@ export function parseInsightsPayload(raw) {
     const col = q.collections || {};
     const g = obj.git || {};
     const p = obj.providers || {};
+    const str = v => String(v ?? '');
     return {
+        schema: Number(obj.schema || 0),
+        paths: obj.paths && typeof obj.paths === 'object' ? obj.paths : {},
+        inbox: (Array.isArray(obj.inbox) ? obj.inbox : []).filter(d => d && d.file).map(d => ({
+            file: str(d.file), title: str(d.title || d.file), type: str(d.type || 'concept'),
+            repo: str(d.repo), scope: str(d.scope), updates: str(d.updates),
+        })),
+        notes: (Array.isArray(obj.notes) ? obj.notes : []).filter(n => n && n.stem).map(n => ({
+            folder: str(n.folder), stem: str(n.stem), title: str(n.title || n.stem), meta: str(n.meta),
+            tags: Array.isArray(n.tags) ? n.tags.map(str) : [], summary: str(n.summary),
+        })),
+        advanced_uri: Boolean(obj.obsidian?.advanced_uri),
         total: Number(obj.total ?? q.total ?? 0),
         vectors: Number(obj.vectors ?? q.vectors ?? 0),
         pending: Number(obj.pending ?? q.pending ?? 0),
